@@ -1,4 +1,4 @@
 [toolchain]
-channel = "1.100.1"
+channel = "stable"        # = 1.100.1（与 ch1~ch9 构建工具链同一实例，完整无缺）
 profile = "minimal"
 components = ["rust-src", "llvm-tools-preview"]
