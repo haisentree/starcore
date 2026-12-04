@@ -4,7 +4,8 @@
 use crate::config::{TRAMPOLINE, UART_BASE};
 use crate::elf::{elf_flags_to_pte, parse_elf};
 use crate::mm::address::{PhysAddr, PhysPageNum, VirtAddr, VirtPageNum};
-use crate::mm::frame_allocator::frame_alloc;
+use alloc::vec::Vec;
+use crate::mm::frame_allocator::{frame_alloc, FrameTracker};
 use crate::mm::page_table::{PageTable, FLAG_R, FLAG_U, FLAG_W, FLAG_X};
 use crate::mm::{PAGE_SIZE, PAGE_SIZE_BITS};
 
@@ -16,6 +17,10 @@ pub const KERNEL_STACK_SIZE: usize = 32 * 1024;
 
 pub struct MemorySet {
     pub page_table: PageTable,
+    /// ★M4b 全案根因修复：本 AS 拥有的全部物理帧（RAII 持有）。
+    ///   此前 frame_alloc 的 FrameTracker 为局部变量，循环内 Drop → 帧立即归还
+    ///   → 被后续分配复用覆盖 → 用户 ELF 数据/TrapContext 页全部损坏（死循环根因）。
+    pub frames: Vec<FrameTracker>,
 }
 
 unsafe extern "C" {
@@ -47,7 +52,7 @@ fn map_id_range(pt: &mut PageTable, start: usize, end: usize, flags: u8) {
 impl MemorySet {
     /// 构造内核地址空间（恒等 + 跳板双映射；trap_entry_pa 由 trap 模块传入）
     pub fn new_kernel(trap_entry_pa: usize) -> Self {
-        let mut ms = Self { page_table: PageTable::new() };
+        let mut ms = Self { page_table: PageTable::new(), frames: Vec::new() };
         let pt = &mut ms.page_table;
 
         map_id_range(pt, (unsafe { stext as *const () as usize }), (unsafe { etext as *const () as usize }), FLAG_R | FLAG_X);
@@ -72,7 +77,7 @@ impl MemorySet {
     /// 返回 (MemorySet, 用户入口虚地址, TrapContext 页物理基址)
     pub fn new_user(elf_data: &[u8], trap_entry_pa: usize) -> Option<(Self, usize, usize)> {
         let elf = parse_elf(elf_data)?;
-        let mut ms = Self { page_table: PageTable::new() };
+        let mut ms = Self { page_table: PageTable::new(), frames: Vec::new() };
         let pt = &mut ms.page_table;
 
         // ① ELF 段：逐页分配 + 文件数据拷贝 + U 位映射
@@ -84,6 +89,10 @@ impl MemorySet {
             let pte_flags = elf_flags_to_pte(seg.flags) | FLAG_U;
             while vpn.0 < end_vpn.0 {
                 let frame = frame_alloc().expect("user as: alloc segment frame failed");
+                ms.frames.push(
+                    // ★帧所有权移交 MemorySet（防止循环内 Drop 提前归还——全案根因）
+                    crate::mm::frame_allocator::FrameTracker(frame.ppn()),
+                );
                 let page_base_va = vpn.0 << PAGE_SIZE_BITS;
                 // 文件数据覆盖段（filesz 部分）；memsz-filesz 尾部保持清零（.bss 语义，欠账④）
                 let seg_file_start = seg.offset;
@@ -110,9 +119,11 @@ impl MemorySet {
         //    cx 页：按其物理地址恒等映射（R|W 无 U——用户不可见，S 态 __alltraps 可写）
         let cx_frame = frame_alloc().expect("user as: alloc trap context failed");
         let cx_pa = cx_frame.ppn().0 << PAGE_SIZE_BITS;
+        let cx_ppn = cx_frame.ppn();
+        ms.frames.push(cx_frame); // ★cx 页所有权移交 MemorySet（同上，防提前归还）
         pt.map(
             VirtAddr::from(cx_pa).page_floor(),
-            cx_frame.ppn(),
+            cx_ppn,
             FLAG_R | FLAG_W,
         );
 

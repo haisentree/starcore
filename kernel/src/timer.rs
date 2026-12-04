@@ -20,7 +20,8 @@ pub fn get_time() -> usize {
 }
 
 pub fn set_next_trigger() {
-    // ★对照实验 C：临时移除 set_timer（隔离"set_timer ecall 与 rustsbi 交互"的死循环嫌疑）
+    // ★M4b 对照实验 C 结论：set_timer 因果排除（移除后 fault 模式不变）。
+    //   当前保留移除状态以隔离变量；跳板链路修复后恢复此调用（去掉注释即可）。
     // let ret = sbi::set_timer((get_time() + CLOCK_FREQ / TICKS_PER_SEC) as u64);
     // if ret != 0 {
     //     panic!("[starcore][timer] SBI set_timer failed, error = {}", ret);

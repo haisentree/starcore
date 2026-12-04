@@ -81,6 +81,8 @@ __restore_user:
     # fallthrough
 # __restore：内核 VA 执行；a0=cx 恒等 VA，a1=用户 satp
 __restore:
+    la t2, __alltraps           # ★PC 相对 = 恒等 VA（__restore 链接地址在恒等映射页内）
+    csrw stvec, t2              # ★用户态 stvec（切用户页表后 ecall 跳恒等跳板）
     csrw satp, a1               # 切用户页表
     sfence.vma
     csrw sscratch, a0           # sscratch = TrapContext VA（下次用户 trap 换栈用）
