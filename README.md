@@ -33,7 +33,7 @@
 | **M1** | 内核第一条指令 + UART 输出（起点形态见 §四 决策 D1） | ch1 裸机/rustsbi 两条路都趟过 | ✅ 2026-12-04（提交 3c2d8f1：MMIO 直写 UART + SRST 关机，三连踩坑实录见 notebook M1 篇） |
 | **M2** | Trap + 时钟中断 + 协作调度 | ch2/ch3（__switch/时间片） | ✅ 2026-12-04（提交 fbd97cd：trap 全量保存 + 100Hz 时钟穿插 + 三执行流协作 10 轮；clobber_abi 幽灵 fault 教训见 notebook M2 篇） |
 | **M3** | 物理帧分配 + SV39 页表 + 内核隔离 | ch4（FrameTracker RAII/恒等映射/跳板） | ✅ 2026-12-04（提交 048f015：FrameTracker/SV39/跳板双映射+sscratch 绝对跳纪律/欠账⑤原生防御三项翻译验证全过；手写堆两 bug GDB 取证实录见 notebook M3 篇） |
-| **M4** | ★**微内核分水岭**：任务（线程）+ IPC（同步消息传递）+ 基本内存管理三原语定型 | ch5/ch8（TCB/调度/睡眠唤醒） | ⬜ |
+| **M4** | ★**微内核分水岭**：任务（线程）+ IPC（同步消息传递）+ 基本内存管理三原语定型 | ch5/ch8（TCB/调度/睡眠唤醒） | ✅ 2026-12-04（提交 7bc8829：caps/ipc/task 三原语落地 + T2~T6 五份 ADR；rendezvous 三轮/伪造句柄失效/配额 DoS closed 全绿——notebook M4 篇） |
 | **M5** | 用户态进程 + **驱动出核**（UART/块设备成为用户态服务，经 IPC 访问） | ch9（中断驱动 IO 的教训直接适用） | ⬜ |
 | **M6** | 文件系统作为用户态服务（easy-fs 的教训：无锁并发债不再犯） | ch6（五层结构） | ⬜ |
 | **M7** | POSIX 兼容层 / 跑起真实程序（shell → 自举感） | ch7（argv/重定向） | ⬜ |
