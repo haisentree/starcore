@@ -1,0 +1,83 @@
+# starcore
+
+**Rust + 微内核 + RISC-V 的自研内核系统。** 一颗从最小集合长起来的星核：内核只保留"任务、IPC、内存"三原语，驱动、文件系统、网络全部用户态化。
+
+> 本仓库是工程主体；理论基础在 [notebook](../notebook) 仓库 `noting/os-study/`（rCore-Tutorial-v3 ch1~ch9 精读九篇，全部完结）；逐行参照实现在 [code-reading](../code-reading) 仓库 `rcore-ch1`~`rcore-ch9` 分支。
+
+## 一、目标与非目标
+
+| 目标 ✅ | 非目标 ❌ |
+| --- | --- |
+| Rust 编写（no_std 内核 + 用户态服务） | 追求生产可用/全 POSIX 兼容 |
+| 微内核架构：驱动/FS/网络出核 | 大一统内核（monolithic） |
+| RISC-V RV64（QEMU virt 起步） | 多架构 |
+| 每个里程碑带实测锚点（GDB/QEMU -d/对照实验） | 写完再说 |
+| 学习与探索：理解每一条设计决策的 why | 跟风堆特性 |
+
+**微内核的"小"以 seL4 为标尺**：内核 = IPC + 调度 + 基本内存管理，其余皆是用户进程。
+
+## 二、对照组（站在谁的肩膀上）
+
+| 项目 | 学什么 | 差异点 |
+| --- | --- | --- |
+| [Redox](https://gitlab.redox-os.org/redox-os/redox) | **首要对照**：最成熟的 Rust 微内核——scheme 抽象、驱动用户态化、URL 资源命名 | Redox 面向通用 OS（x86 主战场、功能广度）；starcore 的差异化轴见 `docs/positioning.md`（D0：教学线主轴 + RISC-V-native + 类型系统能力探索） |
+| seL4 | 内核最小集合的标尺：capability 权限模型、同步 IPC | seL4 有形式化验证；starcore 取其架构不取其严格性 |
+| MINIX3 | 容错思想：驱动崩溃自动重启 | |
+| rCore-Tutorial-v3 | 宏内核教学基线（九篇精读的经验来源）——**很多东西先抄它再拆它** | rCore 是宏内核：所有服务在内核态，starcore 要拆出去 |
+
+## 三、里程碑路线图
+
+| 里程碑 | 内容 | 对应精读经验 | 状态 |
+| --- | --- | --- | --- |
+| **M0** | 仓库骨架：蓝图/工具链/布局规划 | — | ✅ 本期 |
+| **M1** | 内核第一条指令 + UART 输出（起点形态见 §四 决策 D1） | ch1 裸机/rustsbi 两条路都趟过 | ⬜ |
+| **M2** | Trap + 时钟中断 + 协作调度 | ch2/ch3（__switch/时间片） | ⬜ |
+| **M3** | 物理帧分配 + SV39 页表 + 内核隔离 | ch4（FrameTracker RAII/恒等映射/跳板） | ⬜ |
+| **M4** | ★**微内核分水岭**：任务（线程）+ IPC（同步消息传递）+ 基本内存管理三原语定型 | ch5/ch8（TCB/调度/睡眠唤醒） | ⬜ |
+| **M5** | 用户态进程 + **驱动出核**（UART/块设备成为用户态服务，经 IPC 访问） | ch9（中断驱动 IO 的教训直接适用） | ⬜ |
+| **M6** | 文件系统作为用户态服务（easy-fs 的教训：无锁并发债不再犯） | ch6（五层结构） | ⬜ |
+| **M7** | POSIX 兼容层 / 跑起真实程序（shell → 自举感） | ch7（argv/重定向） | ⬜ |
+
+**风险预登记**（来自 rCore 的三条前车之鉴）：①IO 睡眠化前先给上层加锁（rCore ch9 的 Inode::find 挂死）；②恶意指针防御从第一天做（translated_* unwrap 五次欠账的教训）；③每章结束跑全量回归并审计"预期失败"清单（usertests 三个假失败的教训）。
+
+## 四、待定架构决策（M1~M4 开工时定，先留白）
+
+| # | 决策 | 选项 | 倾向 |
+| --- | --- | --- | --- |
+| D0 | **项目定位/差异化轴** | 见 `docs/positioning.md`：学习→教学线(E)+RISC-V-native(A)+类型能力(C)/async IPC(D)组合 vs 纯学习 | 主轴 E + 副轴 A，M1 前拍板 |
+| --- | --- | --- | --- |
+| D1 | M1 起点形态 | a. RustSBI 引导（内核 S 态 0x80200000，ecall 拿固件服务）/ b. 裸机 `-bios none` 全自主（自定 M/S 边界） | a 起步快衔接经验；b 更彻底——**可 a 起步、把"自研 SBI"列为 M5+ 里程碑** |
+| D2 | IPC 形态 | 同步 rendezvous（seL4 式，端点即对象）/ 异步端口（Mach 式） | 同步优先（简单、可推理） |
+| D3 | 权限模型 | capability table / 简化 fd-style 权限位 | M4 前调研 seL4 手册后定 |
+| D4 | 单核还是直接 -smp | 单核先行（UPSafeCell 类工具）/ 直接多核（spinlock + 内存序） | 单核先行，多核列为独立里程碑（这是 rCore 没教的最大盲区，届时参考 xv6-riscv locks lab） |
+| D5 | 异步执行器 | 内核内自研 executor / 引入现有库 | 远期；与 ch8 协程对照经验衔接 |
+
+## 五、仓库布局规划（M1 起逐步成形）
+
+```text
+starcore/
+├── README.md              # 本文件：蓝图与决策记录
+├── rust-toolchain.toml    # 工具链钉定（1.100.1）
+├── .cargo/config.toml     # target 与编译参数（M1 启用）
+├── kernel/                # 内核本体（微内核三原语）——M1 建 crate
+├── services/              # 用户态服务（驱动/FS/网络）——M5 起
+├── userlib/               # 用户态运行时库（syscall 封装/libc 替代）——M4 建
+├── docs/                  # 设计笔记与决策记录（ADR）
+└── tools/                 # 构建/调试辅助（xtask 候选）
+```
+
+## 六、工具链与环境（实测版本）
+
+| 组件 | 版本 | 备注 |
+| --- | --- | --- |
+| rustc | 1.100.1（rust-toolchain.toml 钉定） | target `riscv64gc-unknown-none-elf` |
+| QEMU | 8.2.2 | `qemu-system-riscv64` |
+| 调试 | gdb-multiarch | 原生 gdb 不支持 RISC-V；batch 断点法（GDB 三坑：mtime 观察者效应/printf %#x 截断/压缩指令断点） |
+| objcopy/objdump | rust-objcopy / rust-objdump | cargo-binutils |
+| SBI（若走 D1-a） | rustsbi-qemu.bin | 从 code-reading 仓库同款获取 |
+
+> 环境备忘：每个 shell 会话 `export PATH="$HOME/.cargo/bin:$PATH"`；QEMU 收尾用 `pkill -9 -f "[q]emu-system-riscv64"`；GitHub 间歇阻断时 fetch 走 `https://gh-proxy.com/https://github.com/...`。
+
+## 七、里程碑工作流（沿用 os-study 九章验证过的流水线）
+
+每里程碑四步：**基线设计 → 实现与首跑 → 解剖实测（带锚点）→ 笔记回档**。设计笔记放 `docs/`，验证性实验的对照代码进本仓库独立分支（`starcore-exp/<主题>`），学习笔记仍归 notebook 仓库。

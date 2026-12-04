@@ -1,0 +1,6 @@
+/target
+**/target
+*.img
+*.bin.tmp
+/os
+.DS_Store

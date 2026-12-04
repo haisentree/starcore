@@ -1,0 +1,7 @@
+# starcore 编译配置
+# 注：linker 脚本参数（-Tsrc/linker.ld）、链接地址等 kernel crate 建立后（M1）再启用，
+# 骨架期保持最小——避免 cargo 命令因引用不存在的文件而失败。
+# riscv64gc-unknown-none-elf 为预编译 target，core/bcompiler_builtins 无需 build-std。
+
+[build]
+target = "riscv64gc-unknown-none-elf"
