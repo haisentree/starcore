@@ -136,7 +136,10 @@ pub fn rust_main() -> ! {
 
     // —— M4b：spawn ABI 落地——三个用户进程依次点火 ——
     let kernel_satp = mm::kernel_space().page_table.token();
-    let th = trap::trap_handler_k_addr();
+    // ★槽 36 必须是【用户态】trap_handler（syscall/fault 分发 + trap_return 返回链）。
+    //   误存 trap_handler_k 的实测后果：__alltraps 跳进去 a0 残值、rd(CX_SCAUSE)
+    //   读 ctx_kstack+0x128 → load page fault（-d int: epc=0x8020069c tval=0x128）。
+    let th = trap::trap_handler_addr();
     println!("[spawn] launching hello / badptr / wildpage (own page tables, U-mode)");
     let p1 = Process::spawn_user(HELLO_ELF, (unsafe { __alltraps as *const () as usize }), kernel_satp, th)
         .expect("spawn hello failed");

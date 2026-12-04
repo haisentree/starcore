@@ -85,6 +85,18 @@ pub fn run_tasks() -> ! {
                 // 被 yield/block 切回——继续取下一个
             }
             None => {
+                // M4b 收官：就绪队列空且注册表内全部线程 Exited → 干净关机（EXIT=0）。
+                // （未 spawn 或仍有存活线程时保持可观测的 idle 心跳。）
+                if crate::task::process::all_user_processes_exited() {
+                    // ★时钟中断可观测窗口：闹钟 10ms 一挂，但三应用 <10ms 就跑完，
+                    //   首只闹钟响前系统已关机（-d int 实测 S-timer=0 次）。关机前
+                    //   忙等 1.1s，内核态时钟中断走 __alltraps_k 路径服务 ≥1 次
+                    //   （[timer] 1s elapsed 打印为活证据，回归 M2/M3 的中断链路）。
+                    println!("[idle] all user processes exited — grace window for timer interrupts");
+                    crate::timer::busy_ms(1100);
+                    println!("[idle] all user processes exited — shutdown");
+                    crate::sbi::shutdown(false);
+                }
                 println!("[idle] no tasks ready — all sleeping");
                 for _ in 0..500_000 {
                     core::hint::spin_loop();
@@ -125,6 +137,13 @@ pub fn schedule() {
         let mut inner = t.inner();
         &mut inner.cx as *mut TaskContext
     };
+    // ★SIE 再武装（M4b 实测补丁）：用户 trap 入口硬件清 sstatus.SIE（SPIE←SIE），
+    //   而 exit/kill 路径从 handler 经 schedule()→__switch 交还调度器【不经 sret】
+    //   → 内核态 SIE=1 的 boot 约定断链，idle 时钟中断全哑（实测：宽限窗口内
+    //   S-timer=0 次、[timer] 无打印）。交出 CPU 前恢复 boot 约定（SIE=bit1）。
+    //   中断若在 __switch 中途到来：__alltraps_k/__restore_k 全量保存恢复寄存器，
+    //   单核 UP 下安全（rCore 同款论证）。
+    unsafe { core::arch::asm!("csrs sstatus, {}", in(reg) 2usize); }
     unsafe {
         __switch(cx_ptr, addr_of_mut!(IDLE_CX));
     }

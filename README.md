@@ -34,6 +34,7 @@
 | **M2** | Trap + 时钟中断 + 协作调度 | ch2/ch3（__switch/时间片） | ✅ 2026-12-04（提交 fbd97cd：trap 全量保存 + 100Hz 时钟穿插 + 三执行流协作 10 轮；clobber_abi 幽灵 fault 教训见 notebook M2 篇） |
 | **M3** | 物理帧分配 + SV39 页表 + 内核隔离 | ch4（FrameTracker RAII/恒等映射/跳板） | ✅ 2026-12-04（提交 048f015：FrameTracker/SV39/跳板双映射+sscratch 绝对跳纪律/欠账⑤原生防御三项翻译验证全过；手写堆两 bug GDB 取证实录见 notebook M3 篇） |
 | **M4** | ★**微内核分水岭**：任务（线程）+ IPC（同步消息传递）+ 基本内存管理三原语定型 | ch5/ch8（TCB/调度/睡眠唤醒） | ✅ 2026-12-04（提交 7bc8829：caps/ipc/task 三原语落地 + T2~T6 五份 ADR；rendezvous 三轮/伪造句柄失效/配额 DoS closed 全绿——notebook M4 篇） |
+| **M4b** | 用户态进程：独立页表（new_user/spawn_user 四步）+ 双跳板 trap.S + syscall 边界（欠账⑤原生防御）+ userapp 三应用 | ch2+ch4 合体（加载器/地址空间/跳板） | ✅ 2026-12-05（hello 输出→exit 0；badptr 恶意指针→-1 内核无恙；wildpage U 位攻击→user fault 被杀内核存活；全退→idle 干净关机 EXIT=0；时钟中断回归实测 105 次 s_timer 走 __alltraps_k。无声卡死破案四 bug——stvec WARL 拒写/槽 36 接线错/帧双重所有权/用户栈幻影映射，全文见 notebook M4b 下篇） |
 | **M5** | 用户态进程 + **驱动出核**（UART/块设备成为用户态服务，经 IPC 访问） | ch9（中断驱动 IO 的教训直接适用） | ⬜ |
 | **M6** | 文件系统作为用户态服务（easy-fs 的教训：无锁并发债不再犯） | ch6（五层结构） | ⬜ |
 | **M7** | POSIX 兼容层 / 跑起真实程序（shell → 自举感） | ch7（argv/重定向） | ⬜ |

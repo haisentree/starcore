@@ -78,3 +78,44 @@ gdb -S 模式：连接后单步驱动整个 boot+spawn 流程，在 __restore �
   c) 用户态第一条指令 fault 且 fault 跳 stvec（恒等跳板）→ 跳板页 fault 递归
 - **下轮第一工具**：QEMU -d exec 重跑当前版（看死循环执行块的新地址——
   旧版循环在 spawn_user ELF 拷贝 0x80200554，当前版若不同即新线索）
+
+## 2026-12-05 破案终局（M4b 收官）——四 bug 全部落码，三连验收全绿
+**破案转折**：新跑一轮 `-d int` 发现日志与旧版**完全不同**——trap1 是
+`illegal_instruction @0x80400000 tval=0x0`：**sret→用户入口其实成功了**，
+死的是入口页内容（全零）。此前 872 万 fault 的旧日志属于旧二进制，静态推理
+长期被它带偏。教训：**跨构建版本的日志不能当当前代码的证据**。
+
+**四 bug（按杀伤顺序）**：
+1. **stvec WARL 拒写（"CSR 写蒸发"真凶，LLVM 论被推翻）**：`__alltraps_k`
+   链接在 0x802000ea（低 2 位=10b 保留 mode），QEMU 对 csrw stvec 拒写保原值
+   → 内核态 stvec 停在高半区 0xfffffffffffff010。反汇编铁证：两条 csrw 都在
+   且顺序正确，"蒸发"的不是指令是【写入效果】。修复：trap.S `.align 2`。
+   实测：boot 打印 stvec=0x802000ec=__alltraps_k ✓
+2. **槽 36 接线错**：spawn 预存的是 trap_handler_k 地址，用户版 __alltraps
+   jr 过去后 a0=用户 x10 残值(0)，`ld a1,0x128(a0)` → load fault @0x128
+   （=CX_SCAUSE 偏移，-d int epc=0x8020069c 铁证）。修复：__alltraps 设
+   a0=cx_va + 槽 36 改存用户态 trap_handler。
+3. **帧双重所有权**：new_user ELF 循环 push 的 FrameTracker 是复制品，原始
+   tracker 循环内 Drop → frame_dealloc → recycled-first 立即复用 → 所有用户
+   页挤同一物理帧，spawn 的 cx 预存写覆盖 ELF 首页 → 入口指令全零
+   （illegal@0x80400000 tval=0 铁证）。修复：move 原始 tracker。
+4. **用户栈幻影映射**：map_id_range 恒等映射把 VA 0xff0000..0x1000000 映到
+   不存在的物理内存（RAM 起点 0x80000000）。修复：逐页分配帧。
+5. （修复后新现）**SIE 断链**：用户 trap 入口硬件清 SIE，exit/kill 经
+   schedule()→__switch 交还不经 sret → 内核态 SIE=1 约定断链 → idle 时钟
+   中断全哑（宽限窗口 S-timer=0 实测）。修复：schedule() 前 csrs sstatus,2。
+
+**附带修正（诚实记录）**：
+- "LLVM 蒸发论"（M4b 上篇坑 1、HANDOFF 嫌疑链）被反汇编推翻——历史上的
+  options(nomem,nostack) 教训仍然成立，但本案两真因叠加造成误诊链。
+- "M3/M4b 跳板路径从未真正生效"降级修正：M3 单跳板时代 stvec 写合法且生效，
+  该结论只对 M4b 双跳板时代的 misaligned __alltraps_k 成立。
+- GDB 内存翻译陷阱结论保留（gdbstub 走当前 satp 翻译，仍为有效教训）。
+
+**验收终局**（2026-12-05，-d int + stdout 双源）：
+- hello 输出 → exit code=0 ✓；badptr 恶意指针 → -1 → "kernel alive" ✓（欠账⑤闭环）
+- wildpage U 位攻击 → scause=0xd stval=0x80200000 → killed (kernel alive) ✓（爆炸半径收缩）
+- 全退 → idle "all user processes exited — shutdown" → **QEMU EXIT=0** ✓
+- set_timer 恢复，宽限窗口 1.1s 内 **105 次 s_timer @ epc=__alltraps_k** ✓（中断回归，
+  全日志同步异常仅 wildpage 预期的 1 次 load fault）
+- 提交：见 git log（M4b 收官提交）；HANDOFF-M4B.md 归档至 docs/decisions/

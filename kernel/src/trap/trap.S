@@ -65,7 +65,11 @@ __alltraps:
     sd t2, 2*8(sp)              # 用户栈顶存 x2 槽
     # —— 读 spawn 预存三值，切换到内核世界 ——
     ld t0, 34*8(sp)             # kernel_satp
-    ld t1, 36*8(sp)             # trap_handler（链接地址，内核 VA）
+    ld t1, 36*8(sp)             # trap_handler（用户态处理函数链接地址，内核 VA）
+    mv a0, sp                   # ★ a0 = TrapContext VA（trap_handler 的 cx 参数；
+                                #   jr 不写 a0——此前用户 x10 残值 0 直接传入，
+                                #   handler 读 0x128(=CX_SCAUSE 偏移) → load fault，
+                                #   -d int 实测 epc=0x8020069c tval=0x128 铁证）
     ld sp, 35*8(sp)             # sp = 该线程的内核栈顶
     csrw satp, t0
     sfence.vma
@@ -80,17 +84,21 @@ __restore_user:
     mv a1, s1                   # a1 = 用户 satp
     # fallthrough
 # __restore：内核 VA 执行；a0=cx 恒等 VA，a1=用户 satp
+# ★顺序纪律（M4b）：satp 先切（此后恒等跳板页/cx 页在用户表下照样可达——
+#   恒等映射方案的红利）；sstatus 紧随（预存 0x20 含 SIE=0——中断窗口即刻关闭）；
+#   stvec 最后才指用户跳板。旧序（stvec 最先）在"已指用户跳板但 SIE 仍开"的
+#   窗口内若时钟响起，内核 trap 会误入用户版跳板（sscratch 尚为内核态语义）→ 自锁。
 __restore:
-    la t2, __alltraps           # ★PC 相对 = 恒等 VA（__restore 链接地址在恒等映射页内）
-    csrw stvec, t2              # ★用户态 stvec（切用户页表后 ecall 跳恒等跳板）
-    csrw satp, a1               # 切用户页表
+    csrw satp, a1               # 切用户页表（此刻 stvec 仍是内核 __alltraps_k：窗口内内核 trap 走对路径）
     sfence.vma
     csrw sscratch, a0           # sscratch = TrapContext VA（下次用户 trap 换栈用）
     mv sp, a0
     ld t0, 32*8(sp)
-    csrw sstatus, t0            # 恢复用户 sstatus（sret 时 SPIE→SIE、SPP→U 回用户态）
+    csrw sstatus, t0            # 恢复用户 sstatus（0x20: SIE=0 关中断 + sret 时 SPIE→SIE、SPP→U）
     ld t1, 33*8(sp)
     csrw sepc, t1
+    la t2, __alltraps           # ★PC 相对 = 恒等 VA（__restore 链接地址在恒等映射页内）
+    csrw stvec, t2              # ★用户态 stvec——SIE 已关，写入无竞态
     ld x1, 1*8(sp)
     ld x3, 3*8(sp)
     ld x4, 4*8(sp)
@@ -125,6 +133,12 @@ __restore:
     sret                        # SPP=U → 返回用户态
 
 # ============ 内核态 trap 入口（M2/M3 纪律：sscratch=trap_handler jalr）============
+# ★ M4b 破案锚点：stvec 是 WARL——低 2 位=mode（00=Direct/01=Vectored，10/11 保留）。
+#   此前 __alltraps_k 链接在 0x802000ea（仅 2 字节对齐，mode=10b 保留值），
+#   QEMU 对 set_kernel_entry 的 csrw stvec【拒写保原值】——"stvec 写蒸发"真凶：
+#   不是 LLVM 折叠（反汇编证明两条 csrw 都在），是硬件 WARL 拒收非法 mode。
+#   .align 2（4 字节）后地址低位归零，写入立即生效（boot 打印实测确认）。
+    .align 2
 __alltraps_k:
     addi sp, sp, -40*8
     sd x1, 1*8(sp)

@@ -81,6 +81,12 @@ impl MemorySet {
         let pt = &mut ms.page_table;
 
         // ① ELF 段：逐页分配 + 文件数据拷贝 + U 位映射
+        // ★所有权纪律（M4b 第二轮破案）：必须把 frame_alloc 返回的【原始】FrameTracker
+        //   move 进 ms.frames——此前 push 的是 FrameTracker(ppn) 复制品，原始 tracker
+        //   在循环体末 Drop → frame_dealloc → 帧立即回自由表被下一次 alloc 复用
+        //   （StackFrameAllocator recycled-first）→ 所有 ELF 页/cx 页/栈页挤在同一
+        //   物理帧上互相覆盖。实测锚点：illegal_instruction@0x80400000 tval=0
+        //   （入口页全零 = spawn 的 cx 预存写覆盖了 ELF 首页前 0x138 字节）。
         for seg in &elf.segments {
             let start_va = seg.vaddr;
             let end_va = seg.vaddr.saturating_add(seg.memsz);
@@ -89,10 +95,6 @@ impl MemorySet {
             let pte_flags = elf_flags_to_pte(seg.flags) | FLAG_U;
             while vpn.0 < end_vpn.0 {
                 let frame = frame_alloc().expect("user as: alloc segment frame failed");
-                ms.frames.push(
-                    // ★帧所有权移交 MemorySet（防止循环内 Drop 提前归还——全案根因）
-                    crate::mm::frame_allocator::FrameTracker(frame.ppn()),
-                );
                 let page_base_va = vpn.0 << PAGE_SIZE_BITS;
                 // 文件数据覆盖段（filesz 部分）；memsz-filesz 尾部保持清零（.bss 语义，欠账④）
                 let seg_file_start = seg.offset;
@@ -107,13 +109,24 @@ impl MemorySet {
                     }
                 }
                 pt.map(vpn, frame.ppn(), pte_flags);
+                ms.frames.push(frame); // ★原始 tracker move 入库——循环内零 Drop
                 vpn.step();
             }
         }
 
-        // ② 用户栈：U|R|W
+        // ② 用户栈：U|R|W，逐页分配。
+        // ★M4b 修正：不能用 map_id_range（恒等映射）——栈 VA 0xff0000..0x1000000
+        //   处根本没有物理内存（RAM 起点 0x80000000），恒等映射=幻影页，一压栈即
+        //   access fault（-d int 死循环 tval=0x1000008/0x8 乒乓的成因之一）。
         let stack_start = USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE;
-        map_id_range(pt, stack_start, USER_STACK_TOP, FLAG_R | FLAG_W | FLAG_U);
+        let mut vpn = VirtAddr::from(stack_start).page_floor();
+        let end_vpn = VirtAddr::from(USER_STACK_TOP).page_floor();
+        while vpn.0 < end_vpn.0 {
+            let frame = frame_alloc().expect("user as: alloc stack frame failed");
+            pt.map(vpn, frame.ppn(), FLAG_R | FLAG_W | FLAG_U);
+            ms.frames.push(frame);
+            vpn.step();
+        }
 
         // ③★恒等跳板方案（比 rCore 高半区更简：两套页表同 VA 可见，切表取指无缝）
         //    cx 页：按其物理地址恒等映射（R|W 无 U——用户不可见，S 态 __alltraps 可写）

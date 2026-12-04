@@ -2,12 +2,15 @@
 //!
 //! stvec 三态（★比 rCore 多一行防御：handler 入口显式切回内核入口，残留窗口归零——
 //! rCore 靠"用户 VA ⊆ 内核恒等映射区"的隐式安全网存活，starcore 不赌布局）：
-//!   引导期        stvec=__alltraps 物理
-//!   内核态        stvec=__alltraps_k + sscratch=trap_handler_k（jalr 纪律）
-//!   用户态(sret前) stvec=TRAMPOLINE + sscratch=TRAP_CONTEXT_VA（换栈）
+//!   引导期        stvec=__alltraps（恒等 VA，两表同视）
+//!   内核态        stvec=__alltraps_k + sscratch=trap_handler_k（jalr 纪律；
+//!                 ★__alltraps_k 必须 4 字节对齐——stvec 是 WARL，mode=10b 拒写）
+//!   用户态        stvec=__alltraps（恒等 VA）+ sscratch=cx 页 VA（换栈）；
+//!                 由 __restore 在 SIE=0 窗口内写入（trap_return 不再先行写）
 //!
 //! TrapContext（39 槽）：32=sstatus 33=sepc 34=kernel_satp 35=kernel_sp
-//!   36=trap_handler（spawn 预存三值） 37=scause 38=stval；x2 槽=用户栈顶。
+//!   36=用户态 trap_handler（spawn 预存三值） 37=scause 38=stval；x2 槽=用户栈顶。
+//!   __alltraps 跳 trap_handler 时以 a0 传 cx VA（jr 不传参的坑已修）。
 
 use core::arch::{asm, global_asm};
 
@@ -37,11 +40,13 @@ pub const CX_STVAL: usize = 38 * 8;
 
 // ★CSR 名是 immediate——不能用寄存器泛型封装（M4b 实测：csrw a1 形式非法）。
 // 每个 CSR 手写具体指令。
-// ★M4b 实测：options(nomem, nostack) 让 LLVM 把"无输出 CSR 写"视为可删/可重排
-//   纯节点——set_kernel_entry 的 stvec/sscratch 写整段蒸发（读回仍是 rustsbi 初值
-//   0xfffffffffffff010）。修复：去 options（默认最保守，不可删不可重排）。
-//   ★连带修正 M3 结论：M3/M4b 的"跳板路径"此前从未真正生效——时钟中断一直走
-//   init_phys 的物理直指 stvec（恒等映射恰好可用），本修复才是跳板首次启用。
+// ★M4b 破案修正（2026-12-05 反汇编+WARL 复核）："stvec 写蒸发"的最终解释
+//   【不是 LLVM】——release 反汇编证明 init_trampoline 的两条 csrw 都在且顺序正确；
+//   真凶是【stvec 的 WARL 语义】：__alltraps_k 链接在 0x802000ea（低 2 位=10b 保留
+//   mode），QEMU 拒写保原值 → 读回仍是前一条写入的高半区值，表象酷似"第二条被删"。
+//   trap.S 给 __alltraps_k 加 .align 2 后写入生效（boot 打印 stvec=__alltraps_k 实测）。
+//   （历史上 options(nomem,nostack) 的 LLVM 折叠教训仍成立——CSR 写务必显式 lateout
+//   或保守 options；本案是两个真因叠加造成的误诊链。）
 fn set_stvec(v: usize) {
     unsafe { asm!("csrw stvec, {}", in(reg) v) }
 }
@@ -61,20 +66,10 @@ pub fn set_kernel_entry() {
     set_sscratch((unsafe { trap_handler_k as *const () as usize }));
 }
 
-/// 用户态入口（sret 前调用）：stvec = 跳板页恒等 VA（__alltraps 页内偏移）
-/// ——两套页表对该 VA 映射同一物理页，satp 切换后取指无缝（恒等跳板方案）
-pub fn set_user_entry() {
-    let t = current();
-    let cx_pa = t.inner().trap_cx_pa;
-    let base = cx_pa & !0xFFF; // cx 页基址即跳板所在页？——跳板页 = stext 页（0x80200000）
-    let _ = base;
-    set_stvec(trap_page_user_va());
-}
-
 /// 跳板页的用户态 stvec：stext 物理页恒等 VA + __alltraps 页内偏移
+/// （恒等跳板方案：__alltraps 链接地址=用户 AS 映射的同 VA；__restore 尾段自行写入）
 fn trap_page_user_va() -> usize {
-    let trap_pa = (unsafe { __alltraps as *const () as usize }) & !0xFFF;
-    trap_pa + ((unsafe { __alltraps as *const () as usize }) & 0xFFF)
+    unsafe { __alltraps as *const () as usize }
 }
 
 /// 页表激活后的标记性切换（内核态真实入口由 set_kernel_entry 定）
@@ -160,22 +155,29 @@ pub fn trap_handler(cx_user_va: usize) -> ! {
 }
 
 /// 用户线程的内核返回出口（首次调度/每次 syscall 完）：
-/// 切用户 stvec + __restore(cx_va, user_satp) → sret 进用户态。
+/// __restore(cx_va, user_satp) → 切页表/关中断/设 stvec/sscratch → sret 进用户态。
+/// ★stvec 的写入收拢进 __restore 尾段（SIE=0 之后）——此前 trap_return 先行
+///   csrw 用户跳板，与 set_kernel_entry 的内核态语义存在竞态窗口（M4b 收口）。
 pub fn trap_return() -> ! {
-    set_user_entry();
     let t = current();
     let cx_va = t.inner().trap_cx_pa;   // 恒等 VA = 物理基址（两表同 VA 可见）
     let user_satp = t.inner().user_satp;
     unsafe {
-        asm!("csrw stvec, {}", in(reg) trap_page_user_va());
         __restore(cx_va, user_satp);
     }
     unreachable!("__restore must sret")
 }
 
-/// spawn_user 用：内核 trap handler 链接地址（TrapContext 预存 36 槽）
+/// spawn_user 用：内核 trap handler 链接地址（内核态 sscratch 纪律用）
 pub fn trap_handler_k_addr() -> usize {
     (unsafe { trap_handler_k as *const () as usize })
+}
+
+/// spawn_user 用：【用户态】trap_handler 链接地址（TrapContext 预存 36 槽）。
+/// ★M4b 破案：此前误存 trap_handler_k 地址——用户版 __alltraps 跳进去后
+///   语义完全错位（kstack ctx vs cx 页、缺 syscall/fault 分发、无 trap_return）。
+pub fn trap_handler_addr() -> usize {
+    trap_handler as *const () as usize
 }
 
 /// spawn_user 用：trap_return 的链接地址（用户线程首次调度落点）

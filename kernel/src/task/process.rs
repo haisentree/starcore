@@ -139,6 +139,7 @@ impl Process {
         }
         scheduler::spawn_ready(&t);
         proc.add_thread(Arc::downgrade(&t));
+        register_process(proc.clone()); // 注册表：idle 的"全退关机"判定依赖
         Some(proc)
     }
 }
@@ -150,5 +151,15 @@ pub fn register_process(p: Arc<Process>) {
     unsafe {
         let table = (*addr_of_mut!(PROCESS_TABLE)).get_or_insert_with(Vec::new);
         table.push(p);
+    }
+}
+
+/// 全部已注册进程的所有线程均已退出？（idle 判"干净关机"用；空表=尚未 spawn=false）
+pub fn all_user_processes_exited() -> bool {
+    unsafe {
+        match &*addr_of_mut!(PROCESS_TABLE) {
+            Some(table) if !table.is_empty() => table.iter().all(|p| p.all_threads_exited()),
+            _ => false,
+        }
     }
 }

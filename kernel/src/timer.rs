@@ -20,12 +20,12 @@ pub fn get_time() -> usize {
 }
 
 pub fn set_next_trigger() {
-    // ★M4b 对照实验 C 结论：set_timer 因果排除（移除后 fault 模式不变）。
-    //   当前保留移除状态以隔离变量；跳板链路修复后恢复此调用（去掉注释即可）。
-    // let ret = sbi::set_timer((get_time() + CLOCK_FREQ / TICKS_PER_SEC) as u64);
-    // if ret != 0 {
-    //     panic!("[starcore][timer] SBI set_timer failed, error = {}", ret);
-    // }
+    // ★M4b 收官恢复（2026-12-05）：跳板链路四缺陷修复并三连验收通过后回归。
+    //   （实验 C 隔离变量期间的移除状态就此终结——时钟中断走 __alltraps/__alltraps_k。）
+    let ret = sbi::set_timer((get_time() + CLOCK_FREQ / TICKS_PER_SEC) as u64);
+    if ret != 0 {
+        panic!("[starcore][timer] SBI set_timer failed, error = {}", ret);
+    }
 }
 
 /// 时间基准忙等（rdtime 校准，10MHz → 1ms = 10000 tick）
