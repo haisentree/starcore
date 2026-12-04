@@ -49,6 +49,9 @@ pub fn init() {
 
 /// 每次 SupervisorTimer 到来调用（trap_handler 内）。
 pub fn tick() {
+    // ★S1 抢占判定先行（T7 二期）：计满时间片即切走；set_next_trigger 在调用方
+    //   trap_handler 的 TIMER 分支已先执行，闹钟链条不受切换影响。
+    crate::task::scheduler::tick_preempt();
     let ticks = addr_of_mut!(TICKS);
     unsafe {
         *ticks += 1;

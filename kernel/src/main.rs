@@ -30,11 +30,31 @@ global_asm!(include_str!("entry.asm"));
 static HELLO_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/hello");
 static BADPTR_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/badptr");
 static WILDPAGE_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/wildpage");
+static UARTD_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/uartd");
+static DEADLOOP_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/deadloop");
 
 use caps::{Handle, KernelObject, RIGHT_READ, RIGHT_WRITE};
 use ipc::{Channel, Message};
-use task::process::Process;
+use task::process::{alloc_shared_frame, Process, SpawnInject};
 use task::scheduler::{current, run_tasks, spawn_thread, yield_now};
+
+// —— M5a IPC 协议常量（与 userapp/src/lib.rs 镜像；crate 拆分后归 userlib）——
+const SHARED_COMM_VA: usize = 0x0200_0000;   // 客户端侧通信页 VA
+const UARTD_COMM_BASE: usize = 0x0300_0000;  // uartd 侧：BASE + 客户端 pid * 4096
+
+/// 客户端注入包：channel 句柄（首注入 = gen1/idx0 协议常量，句柄随消息返回的
+/// Zircon 式握手是 M5b 债）。
+fn client_inject(chan: &Arc<Channel>) -> SpawnInject {
+    SpawnInject {
+        device_pages: alloc::vec::Vec::new(),
+        shared_pages: alloc::vec::Vec::new(),
+        handles: alloc::vec![(
+            KernelObject::Channel(chan.clone()),
+            2, // obj_kind_tag: 2=Channel
+            RIGHT_READ | RIGHT_WRITE
+        )],
+    }
+}
 
 unsafe extern "C" {
     fn sbss();
@@ -134,22 +154,70 @@ pub fn rust_main() -> ! {
     timer::init();
     println!("[timer] armed 100Hz");
 
-    // —— M4b：spawn ABI 落地——三个用户进程依次点火 ——
+    // —— M5a：驱动出核——uartd 服务进程 + 客户端注入（T2 第③步首次点亮）——
     let kernel_satp = mm::kernel_space().page_table.token();
+    let entry_pa = unsafe { __alltraps as *const () as usize };
     // ★槽 36 必须是【用户态】trap_handler（syscall/fault 分发 + trap_return 返回链）。
     //   误存 trap_handler_k 的实测后果：__alltraps 跳进去 a0 残值、rd(CX_SCAUSE)
     //   读 ctx_kstack+0x128 → load page fault（-d int: epc=0x8020069c tval=0x128）。
     let th = trap::trap_handler_addr();
-    println!("[spawn] launching hello / badptr / wildpage (own page tables, U-mode)");
-    let p1 = Process::spawn_user(HELLO_ELF, (unsafe { __alltraps as *const () as usize }), kernel_satp, th)
-        .expect("spawn hello failed");
-    println!("[spawn] hello   → pid={} entry={:#x}", p1.pid, { p1.address_space.as_ref().map(|_| 0).unwrap_or(0); 0usize });
-    let p2 = Process::spawn_user(BADPTR_ELF, (unsafe { __alltraps as *const () as usize }), kernel_satp, th)
-        .expect("spawn badptr failed");
-    println!("[spawn] badptr  → pid={} (debt-5 attack replay pending)", p2.pid);
-    let p3 = Process::spawn_user(WILDPAGE_ELF, (unsafe { __alltraps as *const () as usize }), kernel_satp, th)
-        .expect("spawn wildpage failed");
-    println!("[spawn] wildpage → pid={} (explosion-radius experiment)", p3.pid);
+
+    let chan = Channel::new();
+    // per-client ACK 通道（回执协议：uartd 处理完 → ACK → 客户端才可复用共享页——
+    // 首跑无回执实锤单缓冲竞态：badptr 首行被次行覆写、uartd 读到重复内容）。
+    // uartd 句柄表布局：idx0=req 通道，idx1..4=按 spawn 顺序的客户端 ACK 通道。
+    let acks: [_; 4] = [Channel::new(), Channel::new(), Channel::new(), Channel::new()];
+    println!("[spawn] M5a: uartd service + 4 clients (S1 preemptive, IPC console)");
+
+    // 服务端：UART MMIO 页授权（无主映射 U|RW——驱动出核的第一张许可证）
+    let inject_uartd = SpawnInject {
+        device_pages: alloc::vec![(crate::config::UART_BASE, crate::config::UART_BASE)],
+        shared_pages: alloc::vec::Vec::new(),
+        handles: alloc::vec![
+            (KernelObject::Channel(chan.clone()), 2, RIGHT_READ | RIGHT_WRITE),
+            (KernelObject::Channel(acks[0].clone()), 2, RIGHT_WRITE),
+            (KernelObject::Channel(acks[1].clone()), 2, RIGHT_WRITE),
+            (KernelObject::Channel(acks[2].clone()), 2, RIGHT_WRITE),
+            (KernelObject::Channel(acks[3].clone()), 2, RIGHT_WRITE),
+        ],
+    };
+    let uartd = Process::spawn_user(UARTD_ELF, entry_pa, kernel_satp, th, 256, inject_uartd)
+        .expect("spawn uartd failed");
+    println!("[spawn] uartd → pid={} (uart MMIO granted)", uartd.pid);
+
+    // 客户端：spawn 后、点火前补挂共享通信页（客户端 VA 固定，uartd 侧按 pid 槽）；
+    // ACK 通道按 spawn 顺序配对（uartd 句柄 idx = pid-1 的依据）
+    for (i, (elf, name, quota)) in [
+        (HELLO_ELF, "hello", 256isize),
+        (BADPTR_ELF, "badptr", 256isize),
+        (WILDPAGE_ELF, "wildpage", 256isize),
+        (DEADLOOP_ELF, "deadloop", 256isize),
+    ].into_iter().enumerate() {
+        let mut inject = client_inject(&chan);
+        inject.handles.push((
+            KernelObject::Channel(acks[i].clone()),
+            2,
+            RIGHT_READ,
+        ));
+        let p = Process::spawn_user(elf, entry_pa, kernel_satp, th, quota, inject)
+            .unwrap_or_else(|| panic!("spawn {} failed", name));
+        let ppn = alloc_shared_frame();
+        p.map_shared_page(SHARED_COMM_VA, ppn, crate::mm::page_table::FLAG_R
+            | crate::mm::page_table::FLAG_W | crate::mm::page_table::FLAG_U);
+        uartd.map_shared_page(
+            UARTD_COMM_BASE + p.pid * 4096,
+            ppn,
+            crate::mm::page_table::FLAG_R | crate::mm::page_table::FLAG_W | crate::mm::page_table::FLAG_U,
+        );
+        println!(
+            "[spawn] {} → pid={} (comm page: app {:#x} ↔ uartd {:#x})",
+            name, p.pid, SHARED_COMM_VA, UARTD_COMM_BASE + p.pid * 4096
+        );
+    }
+
+    // T6 配额拒绝演示：同一 ELF、4 页配额——预期拒绝（DoS 在机制上不可能）
+    let _rejected = Process::spawn_user(HELLO_ELF, entry_pa, kernel_satp, th, 4, SpawnInject::empty());
+    println!("[quota] small-quota spawn demo done (see reject line above)");
 
     run_tasks();
 }

@@ -157,6 +157,22 @@ impl MemorySet {
         TRAMPOLINE + (trap_entry_pa % PAGE_SIZE)
     }
 
+    /// ★无主映射（M5a 能力注入）：设备/MMIO 页——物理地址固定、本 AS 不拥有该帧。
+    /// 绝不能 push 进 frames：FrameTracker Drop 会把设备页"归还"帧分配器
+    /// （M4b 帧回收 bug 的设备页版——分配器会把 UART 寄存器页当普通内存发出去）。
+    pub fn map_unowned(&mut self, va: usize, pa: usize, flags: u8) {
+        let vpn = VirtAddr::from(va).page_floor();
+        let ppn = PhysAddr::from(pa).page_floor();
+        self.page_table.map(vpn, ppn, flags);
+    }
+
+    /// 有主共享页（M5a IPC 通信区）：帧由内核全局持有（生命周期=系统，
+    /// VMO 引用计数是 M5b 债）——两端 AS 各自 map 同一物理帧，数据零拷贝。
+    pub fn map_shared(&mut self, va: usize, ppn: PhysPageNum, flags: u8) {
+        let vpn = VirtAddr::from(va).page_floor();
+        self.page_table.map(vpn, ppn, flags);
+    }
+
     /// 激活：写 satp + sfence.vma
     pub fn activate(&self) {
         let satp = self.page_table.token();

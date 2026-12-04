@@ -27,6 +27,10 @@ static mut READY_QUEUE: Option<VecDeque<Arc<Thread>>> = None;
 static mut CURRENT: Option<Arc<Thread>> = None;
 static mut IDLE_CX: TaskContext = TaskContext::empty();
 
+/// S1 时间片长度（tick 数；100Hz 时钟下 1 tick=10ms）。
+/// T7 复审条款：抢占延迟实测不可接受时先调此值再动切换触发点。
+const TIMESLICE_TICKS: usize = 2;
+
 fn ready_queue() -> &'static mut VecDeque<Arc<Thread>> {
     unsafe {
         (*addr_of_mut!(READY_QUEUE)).get_or_insert_with(VecDeque::new)
@@ -58,21 +62,30 @@ pub fn run_tasks() -> ! {
         let next = ready_queue().pop_front();
         match next {
             Some(t) => {
-                if !cfg!(test) {
-                    let mut inner = t.inner();
-                    println!(
-                        "[sched] dispatch tid={} cx.ra={:#x} cx.sp={:#x} stvec_before={:#x} (alltraps_k={:#x})",
-                        inner.tid, inner.cx.ra, inner.cx.sp, {
-                            let v: usize;
-                            unsafe { asm!("csrr {}, stvec", out(reg) v); }
-                            v
-                        },
-                        (unsafe { crate::trap::__alltraps_k_addr() })
-                    );
-                }
-                t.inner().status = ThreadStatus::Running;
+                // ★CURRENT 先行（M5a 实测竞态）：dispatch 打印窗口内时钟中断可打响，
+                //   tick_preempt→current() 在 CURRENT=None 时 panic——指针必须先于
+                //   任何可能被中断拉长的窗口设置。
                 unsafe {
                     *addr_of_mut!(CURRENT) = Some(t.clone());
+                }
+                t.inner().status = ThreadStatus::Running;
+                t.inner().quantum = 0; // S1：时间片计数随上 CPU 归零
+                if !cfg!(test) {
+                    // ★借用不跨 println（M5a 实测竞态二）：S1 后 run_tasks 循环处于
+                    //   SIE=1 窗口，时钟中断可在打印中途打响——tick_preempt 会再借
+                    //   同一线程 inner → RefCell already borrowed panic。先取值、
+                    //   释放借用、再打印（ch9 借用纪律的"中断窗口版"）。
+                    let (tid, ra, sp) = {
+                        let inner = t.inner();
+                        (inner.tid, inner.cx.ra, inner.cx.sp)
+                    };
+                    let stvec_v: usize;
+                    unsafe { asm!("csrr {}, stvec", out(reg) stvec_v); }
+                    let alltraps_k = unsafe { crate::trap::__alltraps_k_addr() };
+                    println!(
+                        "[sched] dispatch tid={} cx.ra={:#x} cx.sp={:#x} stvec_before={:#x} (alltraps_k={:#x})",
+                        tid, ra, sp, stvec_v, alltraps_k
+                    );
                 }
                 // 借用即释：RefMut 在块末 drop，裸指针出块续用（数据在 UnsafeCell 里存续）
                 let cx_ptr: *mut TaskContext = {
@@ -128,6 +141,35 @@ pub fn wakeup(t: Arc<Thread>) {
         t.inner().status = ThreadStatus::Ready;
         ready_queue().push_back(t);
     }
+}
+
+/// ★S1 抢占（T7 二期）：时钟 tick 驱动的时间片轮转。
+/// 仅作用于 Running 线程（Blocked/Ready 的线程不在 CPU 上——含 idle 期的
+/// 陈旧 CURRENT 指针，状态守卫天然免疫）。计满即：回就绪队尾 + schedule()。
+/// 抢占点在 trap_handler 的 TIMER 分支内——__alltraps/__alltraps_k 已把被打断
+/// 上下文存好（用户版在 cx 页、内核版在内核栈），schedule() 的 __switch 保存
+/// 的内核续体（trap_handler → trap_return → sret/回内核）在恢复后续体执行，
+/// 无需 goto_trap_return 式入口手工改造——这是"抢占点 = trap 内"的天然红利。
+pub fn tick_preempt() {
+    let t = current();
+    let full = {
+        let mut inner = t.inner();
+        if inner.status != ThreadStatus::Running {
+            return; // idle/已退出/阻塞：无抢占对象（CURRENT 在 idle 期是陈旧指针）
+        }
+        inner.quantum += 1;
+        inner.quantum >= TIMESLICE_TICKS
+    };
+    if !full {
+        return;
+    }
+    {
+        let mut inner = t.inner();
+        inner.status = ThreadStatus::Ready;
+        inner.quantum = 0;
+    }
+    ready_queue().push_back(t.clone());
+    schedule(); // __switch 保存 trap_handler 续体——恢复后走 trap_return 回用户/内核
 }
 
 /// 当前线程 ↔ idle 切换。借用纪律：cx 裸指针在借用释放后使用。

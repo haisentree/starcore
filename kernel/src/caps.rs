@@ -19,10 +19,11 @@ pub type Handle = u64;
 
 /// 内核对象统一枚举（单 crate 期允许直接引用各原语类型；
 /// crate 拆分日按 T1 ADR 换 trait object——见 caps::KernelObjectTrait 预留注释）
+#[derive(Clone)]
 pub enum KernelObject {
     Thread(Arc<Thread>),
     Channel(Arc<Channel>),
-    // Vmo(...) —— 内存对象 M4b 引入
+    // Vmo(...) —— M5b：内存对象（MMIO 授权/DMA 缓冲的引用计数形态）
 }
 
 #[derive(Clone, Copy)]

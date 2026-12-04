@@ -53,6 +53,15 @@ pub struct ThreadInner {
     pub tid: usize,
     pub trap_cx_pa: usize,  // 用户线程：TrapContext 物理页基址（内核态直访）；内核线程 0
     pub user_satp: usize,   // 用户线程：所属 AS 的 satp（__restore 切换用）；内核线程 0
+    // —— T7 一期字段（字段在场、逻辑不在——空槽位纪律，同 T6 账本）——
+    // priority/budget/period：S2 优先级激活（M5b）与 CBS 预算（S3/远期）的槽位，
+    // 当前调度轨只有 S1 时间片轮转（FIFO+RR），三者被忽略。
+    // sys_thread_create ABI（entry, arg, policy, priority, budget, period）本工程
+    // 无此 syscall——进程创建走 spawn ABI；签名定型记录于 T7/T8，落地随服务化需要。
+    pub priority: u8,
+    pub budget: usize,
+    pub period: usize,
+    pub quantum: usize,     // S1 抢占：连续运行 tick 计数（dispatch 清零、计满即切）
 }
 
 pub struct Thread {
@@ -72,6 +81,10 @@ impl Thread {
                     tid,
                     trap_cx_pa: 0,
                     user_satp: 0,
+                    priority: 0,
+                    budget: 0,
+                    period: 0,
+                    quantum: 0,
                 })
             },
             stack,

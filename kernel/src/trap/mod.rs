@@ -120,8 +120,9 @@ pub fn trap_handler(cx_user_va: usize) -> ! {
     const TIMER: usize = 1 << 63 | 5;
 
     if scause == UENV_CALL {
-        // syscall：a7=x[17]，参数 a0~a2=x[10..13]；返回值写 x[10]；sepc+=4
-        let args = [rd(10 * 8), rd(11 * 8), rd(12 * 8)];
+        // syscall：a7=x[17]，参数 a0~a3=x[10..14]（M5a 扩到 4 槽：channel 消息三数据字+句柄）；
+        // 返回值写 x[10]；sepc+=4
+        let args = [rd(10 * 8), rd(11 * 8), rd(12 * 8), rd(13 * 8)];
         let id = rd(17 * 8);
         let ret = syscall(id, args, cx_pa);
         wr(10 * 8, ret as usize);
@@ -129,7 +130,9 @@ pub fn trap_handler(cx_user_va: usize) -> ! {
     } else if scause == TIMER {
         crate::timer::set_next_trigger();
         crate::timer::tick();
-    } else if scause & (1 << 63) == 0 && matches!(scause, 1 | 5 | 7 | 12 | 13 | 15) {
+    } else if scause & (1 << 63) == 0 && matches!(scause, 1 | 2 | 5 | 7 | 12 | 13 | 15) {
+        // ★2 = illegal instruction（M5a 实测：U 态 rdtime 撞 mcounteren.time=0 → csrr time 非法）
+        //   归入杀进程保内核——进程 bug 不该陪葬内核（wildpage 同款待遇）
         // 用户态访存类 fault：**杀进程、保内核**（细分篇 7 的爆炸半径收缩首实现）
         println!(
             "[starcore] user fault: tid={} scause={:#x} stval={:#x} sepc={:#x} — killed (kernel alive)",

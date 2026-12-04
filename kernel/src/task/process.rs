@@ -3,17 +3,57 @@
 //! 配额只记账（charge/refund），真实挂钩（分配即扣账）M5 强制。
 
 use crate::caps::HandleTable;
+use crate::caps::KernelObject;
 use crate::mm::MemorySet;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ptr::addr_of_mut;
 
+/// ★能力注入包（T2 spawn 第③步，M5a 点火）：句柄 + 设备页 + 共享页。
+/// 映射在点火前完成（单核安全）；句柄在句柄表发放（rights 随包）。
+pub struct SpawnInject {
+    /// 无主设备页 (va, pa)——MMIO 直授权（绝不入 frames：设备页不属于本 AS）
+    pub device_pages: Vec<(usize, usize)>,
+    /// 有主共享页 (va, ppn)——帧由内核全局 SHARED_FRAMES 持有
+    pub shared_pages: Vec<(usize, crate::mm::PhysPageNum)>,
+    /// 句柄注入 (对象, tag, rights)
+    pub handles: Vec<(KernelObject, u8, u32)>,
+}
+
+impl SpawnInject {
+    pub fn empty() -> Self {
+        Self { device_pages: Vec::new(), shared_pages: Vec::new(), handles: Vec::new() }
+    }
+}
+
+/// 共享通信帧登记（生命周期=系统全局——VMO 引用计数共享是 M5b 债）。
+/// 若挂进某个 Process 的 frames，进程退出即归还 → 对端映射变悬空（UAF），
+/// 服务端比客户端活得久不是可依赖的不变量，故上收内核。
+static mut SHARED_FRAMES: Option<Vec<crate::mm::FrameTracker>> = None;
+
+fn park_shared_frame(f: crate::mm::FrameTracker) -> crate::mm::PhysPageNum {
+    let ppn = f.ppn();
+    unsafe {
+        (*addr_of_mut!(SHARED_FRAMES)).get_or_insert_with(Vec::new).push(f);
+    }
+    ppn
+}
+
+/// M5a 编排入口（main.rs 用）：分配一帧、全局托管、返回页号——
+/// 客户端与 uartd 两侧各自 map_shared_page 同一 ppn。
+pub fn alloc_shared_frame() -> crate::mm::PhysPageNum {
+    let frame = crate::mm::frame_alloc().expect("shared comm frame alloc failed");
+    park_shared_frame(frame)
+}
+
 pub struct Process {
     pub pid: usize,
-    pub address_space: Option<MemorySet>, // T2：用户进程 Some（独立页表）；内核 host=None（全局 KERNEL_SPACE）
+    // T2：用户进程 Some（独立页表）；内核 host=None（全局 KERNEL_SPACE）。
+    // M5a：UnsafeCell 内部化——spawn 后、点火前补挂共享页（&self 方法，单核纪律）
+    pub address_space: UnsafeCell<Option<MemorySet>>,
     pub handles: HandleTable,
-    quota: UnsafeCell<isize>,         // T6：内存配额（页数）——M5 起真实扣账
+    quota: UnsafeCell<isize>,         // T6：内存配额（页数）——M5a 起真实扣账
     threads: core::cell::UnsafeCell<Vec<Weak<crate::task::thread::Thread>>>,
 }
 
@@ -28,7 +68,7 @@ impl Process {
             Arc::new(Self {
                 pid,
                 // M4a：全部进程共享内核 AS（用户态独立 AS 于 M4b）
-                address_space: None, // host 进程：内核线程跑全局 KERNEL_SPACE
+                address_space: UnsafeCell::new(None), // host 进程：内核线程跑全局 KERNEL_SPACE
                 handles: HandleTable::new(),
                 quota: UnsafeCell::new(256), // 256 页配额（demo 起始值）
                 threads: core::cell::UnsafeCell::new(Vec::new()),
@@ -80,22 +120,49 @@ impl Process {
         }
     }
 
-    /// ★spawn ABI（M4b，fork 篇四步的内核版）：
+    /// ★spawn ABI（M4b，fork 篇四步的内核版；M5a 第③步首次点亮）：
     /// ① 建壳：新 Process + 用户 AddressSpace（ELF 装载，U 位谎言地址）
     /// ② 主线程：内核栈 + TrapContext 页初始化（预存 kernel_satp/kernel_sp/trap_handler）
-    /// ③ 能力注入：M4b 简化——无句柄注入（channel 注入 M5 驱动出核时）
-    /// ④ 点火：主线程入就绪队列，TaskContext.ra=trap_return → __restore → sret 进用户
+    /// ③ 能力注入：句柄表发放（channel 句柄）+ 无主设备页映射 + 共享页映射
+    /// ④ 点火：主线程入就绪队列，TaskContext.ra=__restore_user → sret 进用户
+    ///
+    /// T6 强制执行：AS 全部帧 spawn 期一次性 charge，不足拒绝（返回 None，
+    /// FrameTracker RAII 整体回收——DoS 在机制上不可能）。批量记账（复审条款）。
     pub fn spawn_user(
         elf_data: &[u8],
         trap_entry_pa: usize,
         kernel_satp: usize,
         trap_handler: usize,
+        quota_pages: isize,
+        inject: SpawnInject,
     ) -> Option<Arc<Self>> {
         use crate::task::scheduler;
         use crate::task::thread::Thread;
         use crate::mm::memory_set::{TRAP_CONTEXT_VA, USER_STACK_TOP};
 
-        let (as_obj, entry, cx_pa) = MemorySet::new_user(elf_data, trap_entry_pa)?;
+        let (mut as_obj, entry, cx_pa) = MemorySet::new_user(elf_data, trap_entry_pa)?;
+
+        // —— ③ 能力注入：映射先行（都在点火前，单核安全）——
+        for (va, pa) in &inject.device_pages {
+            as_obj.map_unowned(*va, *pa, crate::mm::page_table::FLAG_R
+                | crate::mm::page_table::FLAG_W | crate::mm::page_table::FLAG_U);
+        }
+        for (va, ppn) in &inject.shared_pages {
+            as_obj.map_shared(*va, *ppn, crate::mm::page_table::FLAG_R
+                | crate::mm::page_table::FLAG_W | crate::mm::page_table::FLAG_U);
+        }
+
+        // —— T6 配额：AS 帧批量 charge（ELF+栈+cx 页；共享页/设备页不占本 AS 帧）——
+        let pages_needed = as_obj.frames.len() as isize;
+        if pages_needed > quota_pages {
+            crate::println!(
+                "[quota] spawn rejected: needs {} pages > quota {} (DoS closed)",
+                pages_needed,
+                quota_pages
+            );
+            return None; // as_obj Drop → FrameTracker RAII 整体归还
+        }
+
         let pid = unsafe {
             let p = addr_of_mut!(PID_ALLOCATOR);
             let v = *p;
@@ -104,11 +171,16 @@ impl Process {
         };
         let proc = Arc::new(Self {
             pid,
-            address_space: Some(as_obj),
+            address_space: UnsafeCell::new(Some(as_obj)),
             handles: HandleTable::new(),
-            quota: core::cell::UnsafeCell::new(256),
-            threads: core::cell::UnsafeCell::new(Vec::new()),
+            quota: UnsafeCell::new(quota_pages - pages_needed), // 扣账后余量
+            threads: UnsafeCell::new(Vec::new()),
         });
+
+        // 句柄注入（全工程首次点亮 Channel→句柄表 链路——T2 第③步）
+        for (obj, tag, rights) in &inject.handles {
+            proc.handles.add(obj.clone(), *tag, *rights);
+        }
 
         // 主线程：内核栈（堆分配，内核 AS 视角）+ TrapContext 初始化
         let t = Thread::new(0, &proc, crate::mm::memory_set::KERNEL_STACK_SIZE);
@@ -122,9 +194,9 @@ impl Process {
         wr(2 * 8, USER_STACK_TOP);          // x2 = 用户栈顶
         // x0=0（帧分配即清零）、x10=0（argc=0，M4b 简化）
         t.inner().trap_cx_pa = cx_pa;
-        t.inner().user_satp = proc.address_space.as_ref().unwrap().page_table.token();
+        let user_satp = proc.aspace().page_table.token();
+        t.inner().user_satp = user_satp;
         // 首次调度落点：__restore_user（s0/s1 参数协议）→ 切用户页表 → sret 进用户
-        let user_satp = proc.address_space.as_ref().unwrap().page_table.token();
         t.inner().cx = crate::task::thread::TaskContext::goto_restore_user(
             cx_pa,
             user_satp,
@@ -141,6 +213,22 @@ impl Process {
         proc.add_thread(Arc::downgrade(&t));
         register_process(proc.clone()); // 注册表：idle 的"全退关机"判定依赖
         Some(proc)
+    }
+
+    /// AS 访问（UnsafeCell 内部化，&self——单核协作纪律）
+    fn aspace(&self) -> &MemorySet {
+        unsafe { (*self.address_space.get()).as_ref().expect("kernel host has no AS") }
+    }
+
+    /// 点火前补挂共享页（uartd 侧按客户端 pid 逐个追加映射——M5a 编排由 main.rs 完成；
+    /// VMO 式引用计数共享是 M5b 债，当前共享帧生命周期=内核全局 SHARED_FRAMES）
+    pub fn map_shared_page(&self, va: usize, ppn: crate::mm::PhysPageNum, flags: u8) {
+        unsafe {
+            (*self.address_space.get())
+                .as_mut()
+                .expect("kernel host has no AS")
+                .map_shared(va, ppn, flags);
+        }
     }
 }
 

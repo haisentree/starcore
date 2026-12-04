@@ -11,7 +11,9 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-pub const CHANNEL_CAP: usize = 4;
+// M5a：4→16——单 channel 多客户端复用（uartd 消费前允许积压一批；
+// 有界信箱的价值演示：app 先 send 后 exit、uartd 后消费，时序解耦）
+pub const CHANNEL_CAP: usize = 16;
 
 #[derive(Clone)]
 pub struct Message {
