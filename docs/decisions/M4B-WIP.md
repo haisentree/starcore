@@ -46,3 +46,22 @@ QEMU -d int 全量日志（×2）/ QEMU -d exec 与 -d cpu
 
 ## 复现最小步骤
 make run → spawn 三进程 → dispatch tid=0 → 卡死（int 日志 line1 = exec fault @0x0）
+
+## 2026-12-05 终极发现：GDB 内存访问的页表翻译陷阱（矛盾总根源）
+**手工页表遍历实锤**：satp=用户页表（hello）时，GDB 读内核根表帧 0x802a8010 →
+"Cannot access memory"——**gdbstub 的内存读取走当前 satp 翻译**——内核数据在用户
+页表无映射 → GDB 读到的"cx 页内容"等所有内核内存 dump **全部不可信**（部分读走
+用户映射恰好命中、部分 Cannot access）——**此前数轮"spawn 写入丢失/cx 页垃圾"
+的判断全部需要按此重新审视**。
+
+**可信证据清单**（不受影响）：
+- -d int/-d exec/-d cpu（QEMU 内部日志，非 gdbstub）✓ 全部可信
+- stdout 打印 ✓ 可信
+- 寄存器（CPU 状态）✓ 可信
+
+**正确的下一步**（单页表可读窗口取证）：
+satp=内核页表时 attach（内核态死循环窗口：satp=kernel、PC=高半区 fault——**内核
+页表也无高半区映射 → 同样取指循环**——CPU 永不在内核页表态稳定停住——**唯一窗口
+=QEMU -S 起步后单步跑（-S + gdb 完全控制执行流，逐步 continue 到 fault 前最后一步）**：
+gdb -S 模式：连接后单步驱动整个 boot+spawn 流程，在 __restore 前设观察点
+（watch *(unsigned long*)0x802ad108）捕获"cx 页被谁覆盖"——**watchpoint 是终极武器**。
