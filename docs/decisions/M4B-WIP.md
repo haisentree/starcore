@@ -65,3 +65,16 @@ satp=内核页表时 attach（内核态死循环窗口：satp=kernel、PC=高半
 =QEMU -S 起步后单步跑（-S + gdb 完全控制执行流，逐步 continue 到 fault 前最后一步）**：
 gdb -S 模式：连接后单步驱动整个 boot+spawn 流程，在 __restore 前设观察点
 （watch *(unsigned long*)0x802ad108）捕获"cx 页被谁覆盖"——**watchpoint 是终极武器**。
+
+## 2026-12-05 Watchpoint 终极取证（decisive）
+**watch *(unsigned long*)0x802ad108（cx 页 sepc 槽）全程监听**：
+- 唯一命中：spawn_user 写 sepc=0x80400000 ✓（pc=0x802026a6 in spawn_user）
+- **此后零命中**——__alltraps 的 trap 保存写从未发生 = **hello 用户态从未成功 trap**
+- **死锁定位收窄**：trap_return → __restore → sret → 用户 _start → ecall 的链路中，
+  在"用户态第一个 ecall"之前就死锁——嫌疑收窄至：
+  a) __restore 的 csrw satp 切用户页表后，取指/数据访问 fault（恒等跳板/cx 页映射验证过存在，
+     但【la t2, __alltraps 的 PC 相对计算】在用户页表下算出的值待验）
+  b) sret 后用户态 stvec 未正确设置（__restore 汇编的 csrw stvec, t2 生效性待验）
+  c) 用户态第一条指令 fault 且 fault 跳 stvec（恒等跳板）→ 跳板页 fault 递归
+- **下轮第一工具**：QEMU -d exec 重跑当前版（看死循环执行块的新地址——
+  旧版循环在 spawn_user ELF 拷贝 0x80200554，当前版若不同即新线索）
