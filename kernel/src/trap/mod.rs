@@ -36,11 +36,16 @@ pub const CX_STVAL: usize = 38 * 8;
 
 // ★CSR 名是 immediate——不能用寄存器泛型封装（M4b 实测：csrw a1 形式非法）。
 // 每个 CSR 手写具体指令。
+// ★M4b 实测：options(nomem, nostack) 让 LLVM 把"无输出 CSR 写"视为可删/可重排
+//   纯节点——set_kernel_entry 的 stvec/sscratch 写整段蒸发（读回仍是 rustsbi 初值
+//   0xfffffffffffff010）。修复：去 options（默认最保守，不可删不可重排）。
+//   ★连带修正 M3 结论：M3/M4b 的"跳板路径"此前从未真正生效——时钟中断一直走
+//   init_phys 的物理直指 stvec（恒等映射恰好可用），本修复才是跳板首次启用。
 fn set_stvec(v: usize) {
-    unsafe { asm!("csrw stvec, {}", in(reg) v, options(nomem, nostack)) }
+    unsafe { asm!("csrw stvec, {}", in(reg) v) }
 }
 fn set_sscratch(v: usize) {
-    unsafe { asm!("csrw sscratch, {}", in(reg) v, options(nomem, nostack)) }
+    unsafe { asm!("csrw sscratch, {}", in(reg) v) }
 }
 
 /// 阶段 0（引导期，satp=0）：stvec 直指物理 __alltraps；sscratch=内核 handler（纪律）
@@ -172,4 +177,8 @@ pub fn trap_handler_k_addr() -> usize {
 /// spawn_user 用：trap_return 的链接地址（用户线程首次调度落点）
 pub fn trap_return_symbol() -> usize {
     __restore as *const () as usize
+}
+
+pub fn __alltraps_k_addr() -> usize {
+    unsafe { __alltraps_k as *const () as usize }
 }

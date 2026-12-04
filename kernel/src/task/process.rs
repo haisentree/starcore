@@ -128,6 +128,13 @@ impl Process {
             crate::trap::trap_return_symbol(),
             kstack_top,
         );
+        {
+            let inner = t.inner();
+            crate::println!(
+                "[spawn dbg] pid={} cx.ra={:#x} cx.sp={:#x} trap_cx_pa={:#x} user_satp={:#x}",
+                proc.pid, inner.cx.ra, inner.cx.sp, inner.trap_cx_pa, inner.user_satp
+            );
+        }
         scheduler::spawn_ready(&t);
         proc.add_thread(Arc::downgrade(&t));
         Some(proc)

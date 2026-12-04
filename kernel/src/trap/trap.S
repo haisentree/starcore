@@ -72,7 +72,12 @@ __alltraps:
     jr t1                       # 绝对跳：进入内核 trap_handler（内核页表下）
 
 # ============ 用户态返回（内核 VA 执行；a0=cx 用户 VA，a1=用户 satp）============
+# ★M4b 实测：Rust 侧 set_user_entry 的 csrw stvec 在 LTO 内联中蒸发（两次重现），
+#   汇编层直接写死——la 基于当前 PC（链接 VA=恒等 VA，恰在恒等映射页内）计算跳板 VA，
+#   LLVM 不参与，写保证存在。内核态的 __alltraps_k stvec 由 set_kernel_entry 维护。
 __restore:
+    la t2, __alltraps           # t2 = __alltraps 恒等 VA（PC 相对，链接地址=恒等地址）
+    csrw stvec, t2              # 用户态 stvec → 恒等跳板
     csrw satp, a1               # 切用户页表
     sfence.vma
     csrw sscratch, a0           # sscratch = TrapContext VA（下次用户 trap 换栈用）

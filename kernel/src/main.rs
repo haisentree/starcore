@@ -128,7 +128,9 @@ pub fn rust_main() -> ! {
     let stvec_trampoline = mm::init((unsafe { __alltraps as *const () as usize }));
     // 三项翻译验证（M3 复检，已内嵌于 mm::init 打印）
     trap::init_trampoline(stvec_trampoline);
-    println!("[trap] stvec -> TRAMPOLINE (paging path)");
+    let sv: usize;
+    unsafe { core::arch::asm!("csrr {}, stvec", out(reg) sv); }
+    println!("[trap] after init_trampoline: stvec={:#x} (expect __alltraps_k identity)", sv);
     timer::init();
     println!("[timer] armed 100Hz");
 

@@ -58,6 +58,18 @@ pub fn run_tasks() -> ! {
         let next = ready_queue().pop_front();
         match next {
             Some(t) => {
+                if !cfg!(test) {
+                    let mut inner = t.inner();
+                    println!(
+                        "[sched] dispatch tid={} cx.ra={:#x} cx.sp={:#x} stvec_before={:#x} (alltraps_k={:#x})",
+                        inner.tid, inner.cx.ra, inner.cx.sp, {
+                            let v: usize;
+                            unsafe { asm!("csrr {}, stvec", out(reg) v); }
+                            v
+                        },
+                        (unsafe { crate::trap::__alltraps_k_addr() })
+                    );
+                }
                 t.inner().status = ThreadStatus::Running;
                 unsafe {
                     *addr_of_mut!(CURRENT) = Some(t.clone());
