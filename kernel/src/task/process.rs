@@ -123,9 +123,11 @@ impl Process {
         // x0=0（帧分配即清零）、x10=0（argc=0，M4b 简化）
         t.inner().trap_cx_pa = cx_pa;
         t.inner().user_satp = proc.address_space.as_ref().unwrap().page_table.token();
-        // 首次调度落点：trap_return（内核态）→ 读全局状态 → __restore → sret 进用户
-        t.inner().cx = crate::task::thread::TaskContext::goto_entry(
-            crate::trap::trap_return_symbol(),
+        // 首次调度落点：__restore_user（s0/s1 参数协议）→ 切用户页表 → sret 进用户
+        let user_satp = proc.address_space.as_ref().unwrap().page_table.token();
+        t.inner().cx = crate::task::thread::TaskContext::goto_restore_user(
+            cx_pa,
+            user_satp,
             kstack_top,
         );
         {

@@ -33,6 +33,18 @@ impl TaskContext {
     pub fn goto_entry(entry: usize, kstack_top: usize) -> Self {
         Self { ra: entry, sp: kstack_top, s: [0; 12] }
     }
+
+    /// 用户线程首次调度：经 __restore_user（s0=cx 恒等 VA, s1=用户 satp）切进用户态
+    pub fn goto_restore_user(cx_va: usize, user_satp: usize, kstack_top: usize) -> Self {
+        let mut s = [0usize; 12];
+        s[0] = cx_va;
+        s[1] = user_satp;
+        Self {
+            ra: crate::trap::__restore_user_addr(),
+            sp: kstack_top,
+            s,
+        }
+    }
 }
 
 pub struct ThreadInner {

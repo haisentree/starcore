@@ -22,6 +22,7 @@ unsafe extern "C" {
     fn __alltraps();
     fn __alltraps_k();
     fn __restore(cx_va: usize, user_satp: usize);
+    fn __restore_user();
 }
 
 pub const CX_SSTATUS: usize = 32 * 8;
@@ -181,4 +182,9 @@ pub fn trap_return_symbol() -> usize {
 
 pub fn __alltraps_k_addr() -> usize {
     unsafe { __alltraps_k as *const () as usize }
+}
+
+/// spawn_user 用：__restore_user 的链接地址（s0/s1 参数协议，见 trap.S）
+pub fn __restore_user_addr() -> usize {
+    __restore_user as *const () as usize
 }
