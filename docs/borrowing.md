@@ -24,7 +24,10 @@
 | 2 | capability：CTable/cap 空间 | seL4 | 简化为"索引 + 权限位 + 代次防重用"（D3），类型系统能力安全作为 C 方向探索 | M4 |
 | 3 | scheme 资源命名（file:/irq:/display: 统一 URL） | Redox | 简化为"服务路径"——用户态服务的寻址方式，不引入全套 scheme 动态派发 | M5 |
 | 4 | 驱动用户态化 + 崩溃重启（reincarnation server） | MINIX3/Redox | 星核版 supervisor：驱动死→内核通知→重启重建（IPC 结构不变） | M5 |
-| 5 | 组件化 crates + feature gate 组合 | ArceOS | workspace 布局照它：每能力一 crate，kernel/services/userlib 分层（README §五已按此规划） | **M1** |
+| 5 | 组件化 crates + feature gate 组合 | ArceOS | workspace 布局照它：每能力一 crate，kernel/services/userlib 分层（README §五已按此规划）；**拆分节奏修正（T1 ADR）**：渐进式，M4 才拆五 crate，不照搬 ArceOS 的 15-crate 起步与其 axconfig(14行)/axfeat(总控) 教条化形态 | **M1** |
+| 5b | **调度器编译期插拔**：cfg_if! { feature="sched-rr"/"sched-cfs" } 分支选择，零运行时开销 | ArceOS axtask | starcore 的调度策略探索（D 副轴）先用此形态，运行时策略上移远期再议 | M4 |
+| 5c | **crate_interface 回调解耦**（下层定义 trait+上层静态注册，解循环依赖） | ArceOS | **仅在 M4 拆分出现循环依赖时引入**——单 crate 时代同层互调无此需求，宏魔法不过早预置 | M4 条件触发 |
+| 5d | **配置宏生成**：TOML 平台配置经过程宏生成常量 crate | ArceOS axconfig | 暂不照搬（星核配置量小，直接 const）；平台配置多样化时再议 | 远期 |
 | 6 | 多架构 HAL trait 层 | ArceOS | `arch/riscv64` + 内核核心只面向 trait（docs/arch-layering.md 决策） | M3 |
 | 7 | 文件系统日志（log 层写前记 intent） | xv6 | 崩溃一致性最小实现——easy-fs 没有的东西 | M6 |
 | 8 | 回归测试框架 SUCC/FAIL 双表 | rCore | **修掉三个假失败**再搬：FAIL 清单审计进 CI（预期失败必须逐项核对根因） | M2 起 |
