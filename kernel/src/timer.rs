@@ -20,10 +20,11 @@ pub fn get_time() -> usize {
 }
 
 pub fn set_next_trigger() {
-    let ret = sbi::set_timer((get_time() + CLOCK_FREQ / TICKS_PER_SEC) as u64);
-    if ret != 0 {
-        panic!("[starcore][timer] SBI set_timer failed, error = {}", ret);
-    }
+    // ★对照实验 C：临时移除 set_timer（隔离"set_timer ecall 与 rustsbi 交互"的死循环嫌疑）
+    // let ret = sbi::set_timer((get_time() + CLOCK_FREQ / TICKS_PER_SEC) as u64);
+    // if ret != 0 {
+    //     panic!("[starcore][timer] SBI set_timer failed, error = {}", ret);
+    // }
 }
 
 /// 时间基准忙等（rdtime 校准，10MHz → 1ms = 10000 tick）

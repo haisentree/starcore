@@ -31,3 +31,18 @@ GDB **交互式**单步（batch 断点未命中原因待查——trap_return 是
 的 3~5 条指令，rustsbi mret 目标当场现形**——嫌疑：rustsbi 0.2.0-alpha.2 在 SV39 激活状态下的 mepc
 管理缺陷（ch3 同款 rustsbi 正常系因当时 satp=0）——修复候选：改用 M3 前置 set_timer（页表激活前
 挂首闹钟）或升级 rustsbi 或手写 SBI STIP 直调。
+
+## 2026-12-05 对照实验 C（终极裁决）
+**实验**：完全移除 set_timer（时钟中断消失）→ **fault 模式不变**（exec@0x0 → 高半区自锁）
+**裁决**：rustsbi mret 嫌疑排除；set_timer/时钟因果排除。**死点确认为用户态首跳链路本身**：
+dispatch → __restore_user → __restore（satp 切用户 ✓ sscratch=cx_pa ✓）→ sret → 用户 hello._start
+→ 跳 0x0（exec fault @0x0）→ 高半区自锁。**断链点在"用户态首跳 stvec/跳板的取指链"**。
+
+## 已用尽的调试手段（7 种）
+fault dump / GDB attach / GDB 内存链直读 / rustc JSON 诊断 / 双点 CSR 读证 /
+QEMU -d int 全量日志（×2）/ QEMU -d exec 与 -d cpu
+**剩余手段**：交互式 GDB 单步（tools/gdb-trace-restore.sh）或 -d in_asm 指令流对照——
+需可交互环境（batch 模式断点命中/连接稳定性受限）。
+
+## 复现最小步骤
+make run → spawn 三进程 → dispatch tid=0 → 卡死（int 日志 line1 = exec fault @0x0）
