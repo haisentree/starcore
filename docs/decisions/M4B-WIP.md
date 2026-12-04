@@ -18,3 +18,16 @@ spawn pid1~3 **成功**（四值全对：cx.ra/trap_cx_pa/user_satp 均合法）
 ## 下一步方案
 GDB **交互式**单步（batch 断点未命中原因待查——trap_return 是 #[unsafe(no_mangle)] pub fn，符号应存在）；
 或改用 QEMU -d int,in_asm 日志对照。修复后：hello 输出 → badptr 攻击重放（-1）→ wildpage 被杀内核存活 → M4b 收官。
+
+## 2026-12-05 终轮取证（QEMU -d int 1.32GB 完整日志）
+**决定性时间线**（int3.log，872 万 trap 全量分析）：
+- line1: cause=9 (SEnvCall) epc=0x80202e04 = timer::init 的 set_timer（SBI TIME 扩展）✓ 正常陷入 M 态
+- line2: exec_page_fault epc=**0x0** ← SBI ecall 返回后 S 态取指跳了 0x0（rustsbi mret 目标=0 的嫌疑）
+- line3+: exec_page_fault @0xfffffffffffff010 ×872 万（stvec=高半区自锁，因 fault 循环中 .text 被写坏）
+- stdout 证据：[timer] armed（set_timer 后的打印）已出现 → set_timer 本身返回过，死点在返回后的极短窗口
+
+**收束判断**：batch gdb 断点（0x8020007e）未命中 + printf 语法问题 + QEMU stdio 后台稳定性，非交互环境
+无法完成交互式单步。**下一步开工即：交互式 GDB（tools/gdb-trace-restore.sh）单步 set_timer ecall 返回
+的 3~5 条指令，rustsbi mret 目标当场现形**——嫌疑：rustsbi 0.2.0-alpha.2 在 SV39 激活状态下的 mepc
+管理缺陷（ch3 同款 rustsbi 正常系因当时 satp=0）——修复候选：改用 M3 前置 set_timer（页表激活前
+挂首闹钟）或升级 rustsbi 或手写 SBI STIP 直调。

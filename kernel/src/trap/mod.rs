@@ -109,7 +109,7 @@ pub fn trap_handler_k(ctx_kstack: usize) -> usize {
 /// 用户态 trap 处理（跳板 jr 进入；内核 AS 下 cx 物理直访）。
 /// cx_user_va = 用户 AS 视角 TrapContext VA（__restore 返回用）。
 #[unsafe(no_mangle)]
-pub fn trap_handler(cx_user_va: usize) -> usize {
+pub fn trap_handler(cx_user_va: usize) -> ! {
     // ★ 残留窗口归零防御（rCore 无此行）
     set_kernel_entry();
 
@@ -153,7 +153,10 @@ pub fn trap_handler(cx_user_va: usize) -> usize {
             rd(CX_SEPC)
         );
     }
-    cx_user_va
+    // ★ 修复（M4b 实测）：跳板 jr 进入本函数【不写 ra】——Rust 返回时 ret 用
+    //   用户态遗留的垃圾 ra → 跳随机地址 → fault 自锁。rCore 同款：
+    //   handler 尾部必调 trap_return()（noreturn，__restore → sret 回用户态）。
+    trap_return()
 }
 
 /// 用户线程的内核返回出口（首次调度/每次 syscall 完）：
