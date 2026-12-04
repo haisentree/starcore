@@ -46,8 +46,13 @@ __alltraps:
     csrr t2, stval
     sd t2, 35*8(sp)
     mv a0, sp                  # a0 = TrapContext（栈上）
-    call trap_handler
-    mv sp, a0                  # handler 返回 ctx（M2 原路；未来可换栈）
+    # ★ 跳板纪律（ch9 实锤）：跳板虚地址 ≠ 符号链接虚地址，PC 相对的 call
+    #   会跳进未映射区（M3 首跑实测：切跳板后时钟中断递归 fault 卡死）。
+    #   解法 = sscratch 预存 trap_handler 链接地址，寄存器间接 jalr 绝对跳。
+    csrr t2, sscratch
+    jalr t2
+    # 返回值 a0 = ctx（handler 处理完），落到 __restore（同 PC 流继续）
+    mv sp, a0
 
 __restore:
     ld t0, 32*8(sp)

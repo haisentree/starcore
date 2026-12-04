@@ -9,12 +9,21 @@ unsafe extern "C" {
     fn __alltraps();
 }
 
-/// stvec 直指内核 trap 入口。
-/// M2 无用户态、无页表（satp 直通）：物理地址 = 虚地址，无需 ch4 式跳板。
-/// （跳板页双映射是"换页表而不丢 trap 入口"的机制——M3 页表登场时补。）
-pub fn init() {
+/// 阶段 1（页表激活前）：stvec 直指 __alltraps 物理地址；
+/// **sscratch 预存 trap_handler 链接地址**——跳板 VA 执行时寄存器间接绝对跳转
+/// （ch9 __alltraps_k 同款：跳板页是"地址无关代码"，只准 jr/jalr 不准 call）。
+pub fn init_phys() {
     unsafe {
         asm!("csrw stvec, {}", in(reg) __alltraps as usize);
+        asm!("csrw sscratch, {}", in(reg) trap_handler as usize);
+    }
+}
+
+/// 阶段 2（页表激活后）：stvec 切跳板虚地址——时钟中断经高半区 TRAMPOLINE
+/// 页表翻译命中 __alltraps 物理页（M2 留缺口的偿还，跳板双映射的实态验证）。
+pub fn init_trampoline(stvec_value: usize) {
+    unsafe {
+        asm!("csrw stvec, {}", in(reg) stvec_value);
     }
 }
 
