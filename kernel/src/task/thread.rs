@@ -39,6 +39,8 @@ pub struct ThreadInner {
     pub cx: TaskContext,
     pub status: ThreadStatus,
     pub tid: usize,
+    pub trap_cx_pa: usize,  // 用户线程：TrapContext 物理页基址（内核态直访）；内核线程 0
+    pub user_satp: usize,   // 用户线程：所属 AS 的 satp（__restore 切换用）；内核线程 0
 }
 
 pub struct Thread {
@@ -56,6 +58,8 @@ impl Thread {
                     cx: TaskContext::empty(),
                     status: ThreadStatus::Ready,
                     tid,
+                    trap_cx_pa: 0,
+                    user_satp: 0,
                 })
             },
             stack,

@@ -1,0 +1,7 @@
+# userapp 独立构建配置（cd userapp && cargo build 时生效）
+# —— 与 kernel 的根 config 隔离：各自 linker 脚本互不干扰
+[build]
+target = "riscv64gc-unknown-none-elf"
+
+[target.riscv64gc-unknown-none-elf]
+rustflags = ["-Clink-args=-T src/linker.ld"]

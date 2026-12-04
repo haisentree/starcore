@@ -11,7 +11,7 @@ pub use page_table::PageTable;
 pub const PAGE_SIZE: usize = address::PAGE_SIZE;
 pub const PAGE_SIZE_BITS: usize = address::PAGE_SIZE_BITS;
 
-/// 全局内核地址空间（mm::init 建立，此后一切翻译经它）
+/// 全局内核地址空间（mm::init 建立；**永不移交**——所有用户 trap 切换到它执行内核逻辑）
 pub static mut KERNEL_SPACE: Option<MemorySet> = None;
 
 use core::ptr::addr_of_mut;
@@ -39,5 +39,5 @@ unsafe extern "C" {
 }
 
 fn ekernel_symbol() -> usize {
-    ekernel as usize
+    unsafe { ekernel as *const () as usize }
 }

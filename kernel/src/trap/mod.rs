@@ -1,56 +1,175 @@
+//! trap 原语（M4b）：双跳板 + syscall 分发 + 用户进程故障处理。
+//!
+//! stvec 三态（★比 rCore 多一行防御：handler 入口显式切回内核入口，残留窗口归零——
+//! rCore 靠"用户 VA ⊆ 内核恒等映射区"的隐式安全网存活，starcore 不赌布局）：
+//!   引导期        stvec=__alltraps 物理
+//!   内核态        stvec=__alltraps_k + sscratch=trap_handler_k（jalr 纪律）
+//!   用户态(sret前) stvec=TRAMPOLINE + sscratch=TRAP_CONTEXT_VA（换栈）
+//!
+//! TrapContext（39 槽）：32=sstatus 33=sepc 34=kernel_satp 35=kernel_sp
+//!   36=trap_handler（spawn 预存三值） 37=scause 38=stval；x2 槽=用户栈顶。
+
 use core::arch::{asm, global_asm};
 
 use crate::println;
-use crate::timer;
+use crate::syscall::syscall;
+use crate::task::scheduler::{current, schedule};
+use crate::task::thread::ThreadStatus;
 
 global_asm!(include_str!("trap.S"));
 
 unsafe extern "C" {
     fn __alltraps();
+    fn __alltraps_k();
+    fn __restore(cx_va: usize, user_satp: usize);
 }
 
-/// 阶段 1（页表激活前）：stvec 直指 __alltraps 物理地址；
-/// **sscratch 预存 trap_handler 链接地址**——跳板 VA 执行时寄存器间接绝对跳转
-/// （ch9 __alltraps_k 同款：跳板页是"地址无关代码"，只准 jr/jalr 不准 call）。
+pub const CX_SSTATUS: usize = 32 * 8;
+pub const CX_SEPC: usize = 33 * 8;
+pub const CX_KERNEL_SATP: usize = 34 * 8;
+pub const CX_KERNEL_SP: usize = 35 * 8;
+pub const CX_TRAP_HANDLER: usize = 36 * 8;
+pub const CX_SCAUSE: usize = 37 * 8;
+pub const CX_STVAL: usize = 38 * 8;
+
+
+
+// ★CSR 名是 immediate——不能用寄存器泛型封装（M4b 实测：csrw a1 形式非法）。
+// 每个 CSR 手写具体指令。
+fn set_stvec(v: usize) {
+    unsafe { asm!("csrw stvec, {}", in(reg) v, options(nomem, nostack)) }
+}
+fn set_sscratch(v: usize) {
+    unsafe { asm!("csrw sscratch, {}", in(reg) v, options(nomem, nostack)) }
+}
+
+/// 阶段 0（引导期，satp=0）：stvec 直指物理 __alltraps；sscratch=内核 handler（纪律）
 pub fn init_phys() {
-    unsafe {
-        asm!("csrw stvec, {}", in(reg) __alltraps as usize);
-        asm!("csrw sscratch, {}", in(reg) trap_handler as usize);
-    }
+    set_stvec((unsafe { __alltraps as *const () as usize }));
+    set_sscratch((unsafe { trap_handler_k as *const () as usize }));
 }
 
-/// 阶段 2（页表激活后）：stvec 切跳板虚地址——时钟中断经高半区 TRAMPOLINE
-/// 页表翻译命中 __alltraps 物理页（M2 留缺口的偿还，跳板双映射的实态验证）。
+/// 内核态入口（trap_handler_k Rust 入口首行调用——残留窗口归零防御）
+pub fn set_kernel_entry() {
+    set_stvec((unsafe { __alltraps_k as *const () as usize }));
+    set_sscratch((unsafe { trap_handler_k as *const () as usize }));
+}
+
+/// 用户态入口（sret 前调用）：stvec = 跳板页恒等 VA（__alltraps 页内偏移）
+/// ——两套页表对该 VA 映射同一物理页，satp 切换后取指无缝（恒等跳板方案）
+pub fn set_user_entry() {
+    let t = current();
+    let cx_pa = t.inner().trap_cx_pa;
+    let base = cx_pa & !0xFFF; // cx 页基址即跳板所在页？——跳板页 = stext 页（0x80200000）
+    let _ = base;
+    set_stvec(trap_page_user_va());
+}
+
+/// 跳板页的用户态 stvec：stext 物理页恒等 VA + __alltraps 页内偏移
+fn trap_page_user_va() -> usize {
+    let trap_pa = (unsafe { __alltraps as *const () as usize }) & !0xFFF;
+    trap_pa + ((unsafe { __alltraps as *const () as usize }) & 0xFFF)
+}
+
+/// 页表激活后的标记性切换（内核态真实入口由 set_kernel_entry 定）
 pub fn init_trampoline(stvec_value: usize) {
-    unsafe {
-        asm!("csrw stvec, {}", in(reg) stvec_value);
-    }
+    set_stvec(stvec_value);
+    set_kernel_entry();
 }
 
-/// trap 处理器：a0 = 栈上 TrapContext 指针，返回值 = 继续__restore 的 ctx。
-/// 布局（与 trap.S 对齐）：+32*8 = sstatus, +33*8 = sepc, +34*8 = scause, +35*8 = stval
+/// 内核态 trap 处理（__alltraps_k jalr 进入；a0 = 内核栈上 ctx）
 #[unsafe(no_mangle)]
-pub fn trap_handler(cx: usize) -> usize {
-    let cell = |off: usize| unsafe { ((cx + off) as *const usize).read_volatile() };
-    let scause = cell(34 * 8);
-    let stval = cell(35 * 8);
-    let sepc = cell(33 * 8);
+pub fn trap_handler_k(ctx_kstack: usize) -> usize {
+    let rd = |off: usize| unsafe { ((ctx_kstack + off) as *const usize).read_volatile() };
+    let scause = rd(CX_SCAUSE);
+    let stval = rd(CX_STVAL);
 
-    // scause bit63 = Interrupt；低 63 位 = code。SupervisorTimer = 5。
     const TIMER: usize = 1 << 63 | 5;
     match scause {
         TIMER => {
-            // 时钟节拍：续上闹钟 + 计数（策略：M2 只计数，M4 起此处是抢占/预算的挂点）
-            timer::set_next_trigger();
-            timer::tick();
+            crate::timer::set_next_trigger();
+            crate::timer::tick();
         }
-        _ => {
-            println!(
-                "[starcore][trap] Unsupported: scause={:#x} stval={:#x} sepc={:#x} ctx_sp={:#x}",
-                scause, stval, sepc, cx
-            );
-            panic!("[starcore][trap] fault dump above");
-        }
+        _ => panic!(
+            "[starcore][trap-k] Unsupported: scause={:#x} stval={:#x} sepc={:#x}",
+            scause,
+            stval,
+            rd(33 * 8)
+        ),
     }
-    cx
+    ctx_kstack
+}
+
+/// 用户态 trap 处理（跳板 jr 进入；内核 AS 下 cx 物理直访）。
+/// cx_user_va = 用户 AS 视角 TrapContext VA（__restore 返回用）。
+#[unsafe(no_mangle)]
+pub fn trap_handler(cx_user_va: usize) -> usize {
+    // ★ 残留窗口归零防御（rCore 无此行）
+    set_kernel_entry();
+
+    let t = current();
+    let cx_pa = t.inner().trap_cx_pa;
+    let rd = |off: usize| unsafe { ((cx_pa + off) as *const usize).read_volatile() };
+    let wr = |off: usize, v: usize| unsafe { ((cx_pa + off) as *mut usize).write_volatile(v) };
+
+    let scause = rd(CX_SCAUSE);
+    let stval = rd(CX_STVAL);
+
+    const UENV_CALL: usize = 8;
+    const TIMER: usize = 1 << 63 | 5;
+
+    if scause == UENV_CALL {
+        // syscall：a7=x[17]，参数 a0~a2=x[10..13]；返回值写 x[10]；sepc+=4
+        let args = [rd(10 * 8), rd(11 * 8), rd(12 * 8)];
+        let id = rd(17 * 8);
+        let ret = syscall(id, args, cx_pa);
+        wr(10 * 8, ret as usize);
+        wr(CX_SEPC, rd(CX_SEPC) + 4);
+    } else if scause == TIMER {
+        crate::timer::set_next_trigger();
+        crate::timer::tick();
+    } else if scause & (1 << 63) == 0 && matches!(scause, 1 | 5 | 7 | 12 | 13 | 15) {
+        // 用户态访存类 fault：**杀进程、保内核**（细分篇 7 的爆炸半径收缩首实现）
+        println!(
+            "[starcore] user fault: tid={} scause={:#x} stval={:#x} sepc={:#x} — killed (kernel alive)",
+            t.inner().tid,
+            scause,
+            stval,
+            rd(CX_SEPC)
+        );
+        t.inner().status = ThreadStatus::Exited;
+        schedule();
+    } else {
+        panic!(
+            "[starcore][trap] Unsupported user trap: scause={:#x} stval={:#x} sepc={:#x}",
+            scause,
+            stval,
+            rd(CX_SEPC)
+        );
+    }
+    cx_user_va
+}
+
+/// 用户线程的内核返回出口（首次调度/每次 syscall 完）：
+/// 切用户 stvec + __restore(cx_va, user_satp) → sret 进用户态。
+pub fn trap_return() -> ! {
+    set_user_entry();
+    let t = current();
+    let cx_va = t.inner().trap_cx_pa;   // 恒等 VA = 物理基址（两表同 VA 可见）
+    let user_satp = t.inner().user_satp;
+    unsafe {
+        asm!("csrw stvec, {}", in(reg) trap_page_user_va());
+        __restore(cx_va, user_satp);
+    }
+    unreachable!("__restore must sret")
+}
+
+/// spawn_user 用：内核 trap handler 链接地址（TrapContext 预存 36 槽）
+pub fn trap_handler_k_addr() -> usize {
+    (unsafe { trap_handler_k as *const () as usize })
+}
+
+/// spawn_user 用：trap_return 的链接地址（用户线程首次调度落点）
+pub fn trap_return_symbol() -> usize {
+    __restore as *const () as usize
 }

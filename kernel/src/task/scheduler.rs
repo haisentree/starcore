@@ -37,6 +37,11 @@ pub fn current() -> Arc<Thread> {
     unsafe { (*addr_of_mut!(CURRENT)).clone().expect("no current thread") }
 }
 
+/// 已构造线程直接入就绪队列（spawn_user 路径用）
+pub fn spawn_ready(t: &Arc<Thread>) {
+    ready_queue().push_back(t.clone());
+}
+
 /// 建线程并挂入就绪队列
 pub fn spawn_thread(entry: usize, proc: &Arc<Process>) -> Arc<Thread> {
     let t = Thread::new(proc.thread_count(), proc, 32 * 1024);
@@ -102,7 +107,7 @@ pub fn wakeup(t: Arc<Thread>) {
 }
 
 /// 当前线程 ↔ idle 切换。借用纪律：cx 裸指针在借用释放后使用。
-fn schedule() {
+pub fn schedule() {
     let cx_ptr: *mut TaskContext = {
         let t = current();
         let mut inner = t.inner();

@@ -7,12 +7,14 @@ extern crate alloc;
 mod console;
 mod caps;
 mod config;
+mod elf;
 mod heap;
 mod ipc;
 mod lang_items;
 mod mm;
 mod sbi;
 mod sync;
+mod syscall;
 mod task;
 mod timer;
 mod trap;
@@ -23,6 +25,11 @@ use core::arch::global_asm;
 use core::ptr::addr_of_mut;
 
 global_asm!(include_str!("entry.asm"));
+
+// 用户应用 ELF（构建管线：make 先编 userapp 再编 kernel——Makefile 顺序保证文件存在）
+static HELLO_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/hello");
+static BADPTR_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/badptr");
+static WILDPAGE_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/wildpage");
 
 use caps::{Handle, KernelObject, RIGHT_READ, RIGHT_WRITE};
 use ipc::{Channel, Message};
@@ -38,8 +45,8 @@ unsafe extern "C" {
 /// 清零 .bss（欠账④纪律：加载器不清 bss，不能假设 RAM 全零）
 fn clear_bss() {
     unsafe {
-        let sb = sbss as usize as *mut u8;
-        let size = ebss as usize - sbss as usize;
+        let sb = (unsafe { sbss as *const () as usize }) as *mut u8;
+        let size = (unsafe { ebss as *const () as usize }) - (unsafe { sbss as *const () as usize });
         sb.write_bytes(0, size);
     }
 }
@@ -118,36 +125,26 @@ pub fn rust_main() -> ! {
     clear_bss();
 
     trap::init_phys();
-    let stvec_trampoline = mm::init(__alltraps as usize);
+    let stvec_trampoline = mm::init((unsafe { __alltraps as *const () as usize }));
     // 三项翻译验证（M3 复检，已内嵌于 mm::init 打印）
     trap::init_trampoline(stvec_trampoline);
     println!("[trap] stvec -> TRAMPOLINE (paging path)");
     timer::init();
     println!("[timer] armed 100Hz");
 
-    // —— M4 三原语落地 ——
-    let root = Process::new_kernel_host();
-    println!("[caps] host process pid={} created (owns kernel AddressSpace)", root.pid);
-    {
-        let chan = Channel::new();
-        let h = root
-            .handles
-            .add(KernelObject::Channel(chan.clone()), 2, RIGHT_READ | RIGHT_WRITE);
-        unsafe {
-            *addr_of_mut!(DEMO_CHANNEL) = Some(chan);
-            *addr_of_mut!(H_CHAN) = h;
-            (*addr_of_mut!(ROOT_PROC)) = Some(root.clone());
-        }
-        println!(
-            "[caps] channel registered: handle={:#x} (gen={} idx={}) rights=R|W",
-            h,
-            h >> 48,
-            h & 0xFFFF
-        );
-    }
-    task::scheduler::spawn_thread(task_a as *const () as usize, &root);
-    task::scheduler::spawn_thread(task_b as *const () as usize, &root);
-    println!("[task] A/B spawned, entering scheduler");
+    // —— M4b：spawn ABI 落地——三个用户进程依次点火 ——
+    let kernel_satp = mm::kernel_space().page_table.token();
+    let th = trap::trap_handler_k_addr();
+    println!("[spawn] launching hello / badptr / wildpage (own page tables, U-mode)");
+    let p1 = Process::spawn_user(HELLO_ELF, (unsafe { __alltraps as *const () as usize }), kernel_satp, th)
+        .expect("spawn hello failed");
+    println!("[spawn] hello   → pid={} entry={:#x}", p1.pid, { p1.address_space.as_ref().map(|_| 0).unwrap_or(0); 0usize });
+    let p2 = Process::spawn_user(BADPTR_ELF, (unsafe { __alltraps as *const () as usize }), kernel_satp, th)
+        .expect("spawn badptr failed");
+    println!("[spawn] badptr  → pid={} (debt-5 attack replay pending)", p2.pid);
+    let p3 = Process::spawn_user(WILDPAGE_ELF, (unsafe { __alltraps as *const () as usize }), kernel_satp, th)
+        .expect("spawn wildpage failed");
+    println!("[spawn] wildpage → pid={} (explosion-radius experiment)", p3.pid);
 
     run_tasks();
 }

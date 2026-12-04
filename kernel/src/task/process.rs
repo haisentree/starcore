@@ -11,7 +11,7 @@ use core::ptr::addr_of_mut;
 
 pub struct Process {
     pub pid: usize,
-    pub address_space: MemorySet,     // T2：AddressSpace 与 Thread 分离的本体
+    pub address_space: Option<MemorySet>, // T2：用户进程 Some（独立页表）；内核 host=None（全局 KERNEL_SPACE）
     pub handles: HandleTable,
     quota: UnsafeCell<isize>,         // T6：内存配额（页数）——M5 起真实扣账
     threads: core::cell::UnsafeCell<Vec<Weak<crate::task::thread::Thread>>>,
@@ -28,7 +28,7 @@ impl Process {
             Arc::new(Self {
                 pid,
                 // M4a：全部进程共享内核 AS（用户态独立 AS 于 M4b）
-                address_space: take_kernel_space(),
+                address_space: None, // host 进程：内核线程跑全局 KERNEL_SPACE
                 handles: HandleTable::new(),
                 quota: UnsafeCell::new(256), // 256 页配额（demo 起始值）
                 threads: core::cell::UnsafeCell::new(Vec::new()),
@@ -69,14 +69,68 @@ impl Process {
     pub fn thread_count(&self) -> usize {
         unsafe { (*self.threads.get()).len() }
     }
-}
 
-/// M3 的内核 AS 移交（全局单例 → 首个 Process 持有）
-fn take_kernel_space() -> MemorySet {
-    use crate::mm;
-    unsafe {
-        let space = (*addr_of_mut!(mm::KERNEL_SPACE)).take().expect("kernel space not init");
-        space
+    pub fn all_threads_exited(&self) -> bool {
+        unsafe {
+            (*self.threads.get()).iter().all(|w| {
+                w.upgrade()
+                    .map(|t| t.inner().status == crate::task::thread::ThreadStatus::Exited)
+                    .unwrap_or(true)
+            })
+        }
+    }
+
+    /// ★spawn ABI（M4b，fork 篇四步的内核版）：
+    /// ① 建壳：新 Process + 用户 AddressSpace（ELF 装载，U 位谎言地址）
+    /// ② 主线程：内核栈 + TrapContext 页初始化（预存 kernel_satp/kernel_sp/trap_handler）
+    /// ③ 能力注入：M4b 简化——无句柄注入（channel 注入 M5 驱动出核时）
+    /// ④ 点火：主线程入就绪队列，TaskContext.ra=trap_return → __restore → sret 进用户
+    pub fn spawn_user(
+        elf_data: &[u8],
+        trap_entry_pa: usize,
+        kernel_satp: usize,
+        trap_handler: usize,
+    ) -> Option<Arc<Self>> {
+        use crate::task::scheduler;
+        use crate::task::thread::Thread;
+        use crate::mm::memory_set::{TRAP_CONTEXT_VA, USER_STACK_TOP};
+
+        let (as_obj, entry, cx_pa) = MemorySet::new_user(elf_data, trap_entry_pa)?;
+        let pid = unsafe {
+            let p = addr_of_mut!(PID_ALLOCATOR);
+            let v = *p;
+            *p += 1;
+            v
+        };
+        let proc = Arc::new(Self {
+            pid,
+            address_space: Some(as_obj),
+            handles: HandleTable::new(),
+            quota: core::cell::UnsafeCell::new(256),
+            threads: core::cell::UnsafeCell::new(Vec::new()),
+        });
+
+        // 主线程：内核栈（堆分配，内核 AS 视角）+ TrapContext 初始化
+        let t = Thread::new(0, &proc, crate::mm::memory_set::KERNEL_STACK_SIZE);
+        let kstack_top = t.stack_top();
+        let wr = |off: usize, v: usize| unsafe { ((cx_pa + off) as *mut usize).write_volatile(v) };
+        wr(34 * 8, kernel_satp);            // kernel_satp：trap 时切内核页表
+        wr(35 * 8, kstack_top);             // kernel_sp：内核栈顶
+        wr(36 * 8, trap_handler);           // trap_handler：内核处理函数（绝对地址）
+        wr(33 * 8, entry);                  // sepc = 用户入口
+        wr(32 * 8, 0x20);                   // sstatus：SPIE=1，SPP=0（用户），SIE=0
+        wr(2 * 8, USER_STACK_TOP);          // x2 = 用户栈顶
+        // x0=0（帧分配即清零）、x10=0（argc=0，M4b 简化）
+        t.inner().trap_cx_pa = cx_pa;
+        t.inner().user_satp = proc.address_space.as_ref().unwrap().page_table.token();
+        // 首次调度落点：trap_return（内核态）→ 读全局状态 → __restore → sret 进用户
+        t.inner().cx = crate::task::thread::TaskContext::goto_entry(
+            crate::trap::trap_return_symbol(),
+            kstack_top,
+        );
+        scheduler::spawn_ready(&t);
+        proc.add_thread(Arc::downgrade(&t));
+        Some(proc)
     }
 }
 

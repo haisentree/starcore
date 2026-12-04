@@ -15,9 +15,12 @@ env:
 	@command -v rust-objcopy >/dev/null || cargo install cargo-binutils
 
 kernel:
-	@cargo build --release
+	@cd kernel && cargo build --release
 
-build: env $(KERNEL_BIN)
+userapp: env
+	@cd userapp && cargo build --release
+
+build: env userapp $(KERNEL_BIN)
 
 $(KERNEL_BIN): kernel
 	@rust-objcopy --strip-all $(KERNEL_ELF) -O binary $(KERNEL_BIN)

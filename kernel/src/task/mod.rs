@@ -6,4 +6,5 @@ pub mod scheduler;
 pub mod thread;
 
 pub use scheduler::{block_current, run_tasks, spawn_thread, wakeup, yield_now};
+pub mod syscall_shim {}
 pub use thread::{TaskContext, ThreadStatus};

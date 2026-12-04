@@ -33,11 +33,13 @@ impl KernelAllocator {
 
     /// 初始化：整个池子成为单个空闲块（任何 alloc 前调用一次）
     unsafe fn init_once(&self, space: *mut u8, total: usize) {
-        let block = space as *mut FreeBlock;
-        (*block).size = total;
-        (*block).next = null_mut();
-        (*self.state.get()) = ListState { head: block };
-        (*self.space.get()) = space;
+        unsafe {
+            let block = space as *mut FreeBlock;
+            (*block).size = total;
+            (*block).next = null_mut();
+            (*self.state.get()) = ListState { head: block };
+            (*self.space.get()) = space;
+        }
     }
 }
 
@@ -51,6 +53,7 @@ const HEAD: usize = mem::size_of::<FreeBlock>();
 
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        unsafe {
         let total = align_up(
             layout.size() + HEAD,
             mem::align_of::<FreeBlock>().max(layout.align()),
@@ -88,9 +91,11 @@ unsafe impl GlobalAlloc for KernelAllocator {
             cur = (*cur).next;
         }
         null_mut() // 堆耗尽
+        }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe {
         let total = align_up(
             layout.size() + HEAD,
             mem::align_of::<FreeBlock>().max(layout.align()),
@@ -119,6 +124,7 @@ unsafe impl GlobalAlloc for KernelAllocator {
             (*prev).size += (*block).size;
             (*prev).next = (*block).next;
         }
+        }
     }
 }
 
@@ -132,6 +138,12 @@ pub fn init_heap() {
     unsafe {
         let space = (&raw mut HEAP_SPACE) as *mut u8;
         HEAP.init_once(space, HEAP_POOL_SIZE);
+        let st = &*HEAP.state.get();
+        let sp = *HEAP.space.get();
+        crate::println!(
+            "[heap] head={:#x} space={:#x} total={:#x}",
+            st.head as usize, sp as usize, HEAP_POOL_SIZE
+        );
         // 自检：head 应 = 池基址、池块大小应 = 总池
         let st = &*HEAP.state.get();
         let sp = *HEAP.space.get();
