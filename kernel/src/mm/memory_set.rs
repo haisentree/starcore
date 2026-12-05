@@ -61,6 +61,16 @@ impl MemorySet {
         map_id_range(pt, (unsafe { sbss as *const () as usize }), (unsafe { ebss as *const () as usize }), FLAG_R | FLAG_W);
         map_id_range(pt, (unsafe { ekernel as *const () as usize }), crate::config::MEMORY_END, FLAG_R | FLAG_W);
         map_id_range(pt, UART_BASE, UART_BASE + PAGE_SIZE, FLAG_R | FLAG_W);
+        // PLIC 寄存器页（M5b irq 桥）：优先级表/pending/使能区/hart0-S 态 context
+        // ★context 区地址 = 0x20_0000 + 0x1000*ctx（旧式 0x20_1000+0x2000*ctx 落到
+        //   0x203000 错位页——store page fault stval=0xc201000 实测纠正）
+        for page in [0usize, 0x1000, 0x2000, 0x20_1000] {
+            pt.map(
+                VirtAddr::from(crate::config::PLIC_BASE + page).page_floor(),
+                PhysPageNum((crate::config::PLIC_BASE + page) >> PAGE_SIZE_BITS),
+                FLAG_R | FLAG_W,
+            );
+        }
 
         // 跳板双映射：TRAMPOLINE → __alltraps 物理页
         let trap_page_ppn = PhysAddr::from(trap_entry_pa).page_floor();

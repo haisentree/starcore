@@ -50,6 +50,24 @@ impl Channel {
         })
     }
 
+    /// ★非阻塞发送（M5b irq 桥专用）：有位则入队+叫醒接收者并返回 true；
+    /// 满则原样返回 false——调用方（中断上下文）不睡眠，靠 PLIC 电平 pending
+    /// 重试语义收敛（见 irq.rs 模块头）。
+    pub fn try_send(&self, msg: Message) -> bool {
+        let mut inner = self.inner.exclusive_access();
+        if inner.queue.len() < CHANNEL_CAP {
+            let woke = inner.recv_wait.pop_front();
+            inner.queue.push_back(msg);
+            drop(inner);
+            if let Some(w) = woke {
+                wakeup(w);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     /// 发送：队列有位则入队（并叫醒一个等待接收者）；队列满则睡在 send 队列。
     /// `me` = 当前线程（block 需要它挂进等待队列）。
     pub fn send(self: &Arc<Self>, msg: Message, me: &Arc<Thread>) {

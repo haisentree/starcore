@@ -36,7 +36,7 @@
 | **M4** | ★**微内核分水岭**：任务（线程）+ IPC（同步消息传递）+ 基本内存管理三原语定型 | ch5/ch8（TCB/调度/睡眠唤醒） | ✅ 2026-12-04（提交 7bc8829：caps/ipc/task 三原语落地 + T2~T6 五份 ADR；rendezvous 三轮/伪造句柄失效/配额 DoS closed 全绿——notebook M4 篇） |
 | **M4b** | 用户态进程：独立页表（new_user/spawn_user 四步）+ 双跳板 trap.S + syscall 边界（欠账⑤原生防御）+ userapp 三应用 | ch2+ch4 合体（加载器/地址空间/跳板） | ✅ 2026-12-05（hello 输出→exit 0；badptr 恶意指针→-1 内核无恙；wildpage U 位攻击→user fault 被杀内核存活；全退→idle 干净关机 EXIT=0；时钟中断回归实测 105 次 s_timer 走 __alltraps_k。无声卡死破案四 bug——stvec WARL 拒写/槽 36 接线错/帧双重所有权/用户栈幻影映射，全文见 notebook M4b 下篇） |
 | **M5a** | **驱动出核前半**：S1 抢占（T7 二期：tick_preempt 20ms 时间片，死循环不饿死邻居）+ UART 服务化（spawn 能力注入第③步首次点亮：UART 页无主映射 U\|RW / 共享通信页 / req+ACK 双 channel 回执协议）+ T6 配额强制（spawn 期批量 charge，拒绝演示）+ 杀服务实验 | ch2+ch9 前半（时间片/写路径忙等） | ✅ 2026-12-05（uartd U 态直写 MMIO banner；hello 经 IPC 输出零拷贝；deadloop 2s 生还 110 次 dispatch 抢占风暴；badptr 攻击 -1/wildpage fault-killed 回归不变；杀服务场景 B：EXIT=124 内核 24 次 timer 心跳——T8 ADR 四 bug 实锤：U 态 rdtime 非法/CURRENT 竞态/借用跨打印/单缓冲竞态→回执协议） |
-| **M5b** | 驱动出核后半：virtio-blk 块驱动 + PLIC 读中断（irq 桥原语）+ 复活协议（reincarnation/超时）+ S2 优先级+PI（T7 三期）+ services/ 独立 crate（T1）+ VMO/句柄随行 | ch9 后半（中断驱动 IO） | ⬜（债单见 T8 后果节） |
+| **M5b** | 驱动出核后半：virtio-blk 块驱动 + 复活协议（reincarnation/超时）+ S2 优先级+PI（T7 三期）+ services/ 独立 crate（T1）+ VMO/句柄随行 | ch9 后半（中断驱动 IO） | ◐ **irq 桥原语已落地（T9 ADR）**：PLIC 初始化 + 查表发消息（try_send 非阻塞 + 电平 pending 重试）+ uartd 读路径中断化——管道注入 stdin 字节经 RX 中断回显实测通过；地址学三课（context 区 0x201000/使能区 stride 0x80/映射同步）全带锚点。余：virtio-blk/复活协议/S2+PI/crate 化 |
 | **M6** | 文件系统作为用户态服务（easy-fs 的教训：无锁并发债不再犯） | ch6（五层结构） | ⬜ |
 | **M7** | POSIX 兼容层 / 跑起真实程序（shell → 自举感） | ch7（argv/重定向） | ⬜ |
 

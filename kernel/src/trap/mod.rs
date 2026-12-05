@@ -86,11 +86,14 @@ pub fn trap_handler_k(ctx_kstack: usize) -> usize {
     let stval = rd(CX_STVAL);
 
     const TIMER: usize = 1 << 63 | 5;
+    const EXTERNAL: usize = 1 << 63 | 9;
     match scause {
         TIMER => {
             crate::timer::set_next_trigger();
             crate::timer::tick();
         }
+        // ★irq 桥（M5b）：内核态外部中断——查表发消息，不做业务解析（T9 ADR）
+        EXTERNAL => crate::irq::forward(),
         _ => panic!(
             "[starcore][trap-k] Unsupported: scause={:#x} stval={:#x} sepc={:#x}",
             scause,
@@ -130,6 +133,9 @@ pub fn trap_handler(cx_user_va: usize) -> ! {
     } else if scause == TIMER {
         crate::timer::set_next_trigger();
         crate::timer::tick();
+    } else if scause == (1 << 63 | 9) {
+        // ★irq 桥（M5b）：U 态期间的外部中断——同内核态路径，查表发消息即返回
+        crate::irq::forward();
     } else if scause & (1 << 63) == 0 && matches!(scause, 1 | 2 | 5 | 7 | 12 | 13 | 15) {
         // ★2 = illegal instruction（M5a 实测：U 态 rdtime 撞 mcounteren.time=0 → csrr time 非法）
         //   归入杀进程保内核——进程 bug 不该陪葬内核（wildpage 同款待遇）

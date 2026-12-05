@@ -61,6 +61,8 @@ pub const HACK: usize = (1usize << 48) | 1;
 pub const OP_WRITE: usize = 1;
 pub const OP_DIE: usize = 2;
 pub const OP_ACK: usize = 3;
+/// irq 桥消息（内核 forward 发入 req 通道——数据面在设备寄存器，事件面在消息）
+pub const OP_IRQ: usize = 4;
 /// 客户端通信页 VA（内核 spawn 注入映射；数据在用户页里，内核只投递）
 pub const SHARED_COMM_VA: usize = 0x0200_0000;
 pub const COMM_LEN_MAX: usize = 4096; // 12bit——m2 = (seq<<16)|len 的打包上限

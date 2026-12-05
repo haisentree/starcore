@@ -13,3 +13,9 @@ pub const MEMORY_END: usize = 0x8800_0000;
 
 /// UART MMIO（M1 已直写，此处登记为常量——arch 集中纪律）
 pub const UART_BASE: usize = 0x1000_0000;
+/// UART 在 PLIC 上的中断源号（QEMU virt 板：UART0 = 10）
+pub const UART_IRQ: usize = 10;
+/// PLIC 基址（QEMU virt；寄存器布局按 rCore ch9 同款，实测锚点见 T9 ADR）
+pub const PLIC_BASE: usize = 0x0C00_0000;
+/// hart 0 的 S 态 PLIC context = hart*2+1 = 1
+pub const PLIC_S_CTX: usize = 1;

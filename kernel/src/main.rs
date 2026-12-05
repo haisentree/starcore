@@ -10,6 +10,7 @@ mod config;
 mod elf;
 mod heap;
 mod ipc;
+mod irq;
 mod lang_items;
 mod mm;
 mod sbi;
@@ -153,6 +154,12 @@ pub fn rust_main() -> ! {
     println!("[trap] after init_trampoline: stvec={:#x} (expect __alltraps_k identity)", sv);
     timer::init();
     println!("[timer] armed 100Hz");
+    // —— M5b：irq 桥上线（PLIC S 态初始化 + SEIE）——订阅在 channel 建立后注册 ——
+    irq::init_threshold();
+    irq::set_priority(crate::config::UART_IRQ, 1);
+    irq::enable(crate::config::UART_IRQ);
+    irq::enable_seie();
+    println!("[irq] PLIC armed (uart src {})", crate::config::UART_IRQ);
 
     // —— M5a：驱动出核——uartd 服务进程 + 客户端注入（T2 第③步首次点亮）——
     let kernel_satp = mm::kernel_space().page_table.token();
@@ -163,6 +170,7 @@ pub fn rust_main() -> ! {
     let th = trap::trap_handler_addr();
 
     let chan = Channel::new();
+    irq::subscribe(crate::config::UART_IRQ, chan.clone()); // irq 桥：源 10 → uartd req 通道
     // per-client ACK 通道（回执协议：uartd 处理完 → ACK → 客户端才可复用共享页——
     // 首跑无回执实锤单缓冲竞态：badptr 首行被次行覆写、uartd 读到重复内容）。
     // uartd 句柄表布局：idx0=req 通道，idx1..4=按 spawn 顺序的客户端 ACK 通道。
