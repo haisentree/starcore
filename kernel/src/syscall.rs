@@ -18,6 +18,21 @@ pub const SYSCALL_GETPID: usize = 172;
 pub const SYSCALL_SEND: usize = 101;
 pub const SYSCALL_RECV: usize = 102;
 pub const SYSCALL_GETTIME: usize = 103; // rdtime（S 态读合法——M2 busy_ms 实测；U 态读非法因 mcounteren.time=0，M5a 实测 stval=0xc01）
+pub const SYSCALL_SPAWN: usize = 104; // M5b 闭环：按应用编号 spawn（ELF 烤进内核，无 FS 故不传指针）
+
+/// 应用表（名称 ↔ 编号 ↔ ELF）——shell 命令表的用户侧镜像（lib.rs/平协议）
+/// ELFs 烤进内核镜像：块设备 + FS（M5b 余下/M6）之前这是唯一的应用来源。
+static APP_TABLE: &[(&str, &[u8])] = &[
+    ("hello", HELLO_ELF),
+    ("badptr", BADPTR_ELF),
+    ("wildpage", WILDPAGE_ELF),
+    ("deadloop", DEADLOOP_ELF),
+];
+
+static HELLO_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/hello");
+static BADPTR_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/badptr");
+static WILDPAGE_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/wildpage");
+static DEADLOOP_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/deadloop");
 
 /// 分发入口。cx_pa = 当前线程 TrapContext 物理基址（参数读取用）。
 /// M5a：参数槽扩到 4（a0~a3 = x10~x13）——channel 消息三数据字 + 句柄。
@@ -32,8 +47,35 @@ pub fn syscall(id: usize, args: [usize; 4], cx_pa: usize) -> isize {
         SYSCALL_SEND => sys_send(args[0], args[1], args[2], args[3]),
         SYSCALL_RECV => sys_recv(args[0], args[1]),
         SYSCALL_GETTIME => crate::timer::get_time() as isize,
+        SYSCALL_SPAWN => sys_spawn(args[0]),
         _ => {
             println!("[syscall] unknown id {} — returning -1", id);
+            -1
+        }
+    }
+}
+
+/// sys_spawn(app_id)：spawn 一个 uartd 客户端进程，返回 pid（失败 -1）。
+/// trap 上下文做 ELF 解析+分配的重活——单核 OK（实测锚点：闭环验收）。
+fn sys_spawn(app_id: usize) -> isize {
+    let Some((_, elf)) = APP_TABLE.get(app_id) else {
+        println!("[syscall] spawn: unknown app id {} — rejected (-1)", app_id);
+        return -1;
+    };
+    let pid = crate::task::process::spawn_client(
+        crate::mm::kernel_space().page_table.token(),
+        crate::trap::trap_entry_addr(),
+        crate::trap::trap_handler_addr(),
+        elf,
+        None,
+    );
+    match pid {
+        Some(pid) => {
+            println!("[syscall] spawn app_id={} → pid={}", app_id, pid);
+            pid as isize
+        }
+        None => {
+            println!("[syscall] spawn failed (uartd not ready / quota) — -1");
             -1
         }
     }
@@ -43,9 +85,11 @@ pub fn syscall(id: usize, args: [usize; 4], cx_pa: usize) -> isize {
 fn lookup_channel(h: usize, need: u32) -> Option<(alloc::sync::Arc<crate::task::thread::Thread>, alloc::sync::Arc<Channel>)> {
     let t = current();
     let proc = t.process.upgrade()?;
-    match proc.handles.get(h as Handle, need)? {
-        KernelObject::Channel(c) => Some((t, c)),
+    let pid = proc.pid;
+    match proc.handles.get(h as Handle, need) {
+        Some(KernelObject::Channel(c)) => Some((t, c)),
         _ => None,
+        None => None,
     }
 }
 
@@ -126,9 +170,12 @@ fn sys_write(fd: usize, buf_va: usize, len: usize) -> isize {
 
 /// exit(code)：当前用户线程置 Exited（若为最后一线程，进程随之消亡——
 /// FrameTracker RAII 归还全部内存），调度器切走不返回。
+/// M5b 闭环：exit 通知直达 shell（最小收尸，无 waitpid/僵尸态）。
 fn sys_exit(code: i32) -> ! {
     let t = current();
     println!("[syscall] exit tid={} code={}", t.inner().tid, code);
+    let pid = t.process.upgrade().map(|p| p.pid).unwrap_or(0);
+    crate::task::process::notify_exit(pid, code as isize);
     t.inner().status = ThreadStatus::Exited;
     schedule();
     unreachable!("exited thread never rescheduled")

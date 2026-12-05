@@ -3,10 +3,12 @@
 //! 不做任何业务解析（读 FIFO/状态寄存器都是订阅驱动自己的事）。
 //!
 //! 投递纪律（中断上下文永不阻塞）：
-//!   `forward` 用 Channel::try_send 非阻塞投递；投不出去（信箱满）则【不 claim】，
-//!   PLIC 电平触发语义保证源仍 pending → sret 后重陷 → 重试，直到订阅者（uartd）
-//!   排空信箱腾位。空转收敛性：信箱满的充要前提是 uartd 忙于处理（µs 级），
-//!   它消费一条即唤醒/腾位，重试循环终止（T9 ADR 论证）。
+//!   `forward` 用 Channel::try_send 非阻塞投递，随后【永远 complete】。
+//!   ★M5b 实测翻案：曾设计"投递失败不 complete 留 pending 重试"——QEMU PLIC
+//!   把未 complete 的 claim 钉死在 in-service（pending=1 SEIP=0 铁证），电平
+//!   重试永不发生，反而锁死源。重试由【线电平】保证：投递失败时 UART FIFO
+//!   非空 → 线仍高 → complete 后立即重新断言重试，直到订阅者腾位（收敛性：
+//!   信箱满 ⟺ 订阅者忙于消费，S1 抢占保证其拿到 CPU）。
 //!
 //! 借用安全：本模块所有 channel inner 的借用都发生在 trap 上下文（SIE=0，
 //! 不可再被打断）——M5a 借用跨打印竞态的同款论证。
@@ -14,9 +16,19 @@
 use crate::config::{PLIC_BASE, PLIC_S_CTX};
 use crate::ipc::Channel;
 use crate::sync::UPSafeCell;
+use crate::task::scheduler::wakeup;
+use crate::task::thread::Thread;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::addr_of_mut;
+
+/// 待重投源号（0=无）：bridge_thread 的重试槽（M5b 单源；多源丢覆写=债）
+static mut PENDING_SRC: usize = 0;
+static mut IRQD: Option<Arc<Thread>> = None;
+
+pub fn set_irqd(t: Arc<Thread>) {
+    unsafe { *addr_of_mut!(IRQD) = Some(t); }
+}
 
 /// 源号 → 订阅者 channel 的桥表（M5b 单条；多条订阅者/分发策略是后续债）
 struct SubscriberTable {
@@ -35,29 +47,57 @@ pub fn subscribe(src: usize, chan: Arc<Channel>) {
     }
 }
 
-/// irq 桥主入口（双 trap_handler 的 EXTERNAL 分支调用）：查表 → try_send → complete
+/// irq 桥主入口（双 trap_handler 的 EXTERNAL 分支调用）：
+/// claim → ★永远 complete（in-service 钉死教训）→ 投递；满则挂 pending + 唤醒桥线程。
 pub fn forward() {
     let src = claim();
     if src == 0 {
         return; // 无人认领（假中断/已清）
     }
-    let delivered = unsafe {
+    complete(src);
+    if deliver(src as usize) {
+        return;
+    }
+    // 信箱满：不在中断上下文重试（trap 风暴会饿死消费者——M5b 实测 36 万 claim
+    // 0 次 dispatch），挂 pending + 唤醒桥线程（可被 S1 正常调度）延后重投
+    unsafe {
+        *addr_of_mut!(PENDING_SRC) = src as usize;
+    }
+    if let Some(t) = unsafe { (*addr_of_mut!(IRQD)).clone() } {
+        wakeup(t);
+    }
+}
+
+/// 查表投递（try_send 非阻塞）；无订阅者/信箱满 → false
+fn deliver(src: usize) -> bool {
+    unsafe {
         let table = (*addr_of_mut!(BRIDGE)).as_ref();
-        let Some(table) = table else { return };
-        let mut delivered = false;
+        let Some(table) = table else { return false };
         for (s, chan) in table.inner.exclusive_access().iter() {
-            if *s == src as usize {
+            if *s == src {
                 // 消息 [OP_IRQ, src, 0]——OP_IRQ=4 与 userapp 协议面镜像
-                delivered = chan.try_send(crate::ipc::Message::new(4, src as usize, 0, 0));
-                break;
+                return chan.try_send(crate::ipc::Message::new(4, src, 0, 0));
             }
         }
-        delivered
-    };
-    if delivered {
-        complete(src);
+        false
     }
-    // 未投递：不 complete——源保持 pending，电平语义下重陷重试（见模块头论证）
+}
+
+/// 内核桥线程（线程化中断处理——Linux threaded irq 的微内核版）：
+/// 平时 Blocked；被 forward 唤醒后重投 pending 源，投完再睡。
+pub fn bridge_thread() -> ! {
+    loop {
+        let src = unsafe {
+            let p = addr_of_mut!(PENDING_SRC);
+            let v = *p;
+            *p = 0;
+            v
+        };
+        if src != 0 && !deliver(src) {
+            unsafe { *addr_of_mut!(PENDING_SRC) = src; } // 仍满——留待下次唤醒
+        }
+        crate::task::scheduler::block_current();
+    }
 }
 
 // —— PLIC 寄存器层（rCore ch9 同款布局；QEMU virt 实测锚点见 T9 ADR）——
@@ -78,6 +118,7 @@ pub fn pending(src: usize) -> bool {
     let addr = PLIC_BASE + 0x1000 + (src / 32) * 4;
     unsafe { ((addr as *const u32).read_volatile() >> (src % 32)) & 1 == 1 }
 }
+
 
 /// 阈值 0（任何优先级 ≥1 的源都可上）
 /// ★地址修正（M5b 实测锚点：旧式 0x201000+0x2000*ctx 落到 0x203000=错位上下文，

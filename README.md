@@ -36,9 +36,11 @@
 | **M4** | ★**微内核分水岭**：任务（线程）+ IPC（同步消息传递）+ 基本内存管理三原语定型 | ch5/ch8（TCB/调度/睡眠唤醒） | ✅ 2026-12-04（提交 7bc8829：caps/ipc/task 三原语落地 + T2~T6 五份 ADR；rendezvous 三轮/伪造句柄失效/配额 DoS closed 全绿——notebook M4 篇） |
 | **M4b** | 用户态进程：独立页表（new_user/spawn_user 四步）+ 双跳板 trap.S + syscall 边界（欠账⑤原生防御）+ userapp 三应用 | ch2+ch4 合体（加载器/地址空间/跳板） | ✅ 2026-12-05（hello 输出→exit 0；badptr 恶意指针→-1 内核无恙；wildpage U 位攻击→user fault 被杀内核存活；全退→idle 干净关机 EXIT=0；时钟中断回归实测 105 次 s_timer 走 __alltraps_k。无声卡死破案四 bug——stvec WARL 拒写/槽 36 接线错/帧双重所有权/用户栈幻影映射，全文见 notebook M4b 下篇） |
 | **M5a** | **驱动出核前半**：S1 抢占（T7 二期：tick_preempt 20ms 时间片，死循环不饿死邻居）+ UART 服务化（spawn 能力注入第③步首次点亮：UART 页无主映射 U\|RW / 共享通信页 / req+ACK 双 channel 回执协议）+ T6 配额强制（spawn 期批量 charge，拒绝演示）+ 杀服务实验 | ch2+ch9 前半（时间片/写路径忙等） | ✅ 2026-12-05（uartd U 态直写 MMIO banner；hello 经 IPC 输出零拷贝；deadloop 2s 生还 110 次 dispatch 抢占风暴；badptr 攻击 -1/wildpage fault-killed 回归不变；杀服务场景 B：EXIT=124 内核 24 次 timer 心跳——T8 ADR 四 bug 实锤：U 态 rdtime 非法/CURRENT 竞态/借用跨打印/单缓冲竞态→回执协议） |
-| **M5b** | 驱动出核后半：virtio-blk 块驱动 + 复活协议（reincarnation/超时）+ S2 优先级+PI（T7 三期）+ services/ 独立 crate（T1）+ VMO/句柄随行 | ch9 后半（中断驱动 IO） | ◐ **irq 桥原语已落地（T9 ADR）**：PLIC 初始化 + 查表发消息（try_send 非阻塞 + 电平 pending 重试）+ uartd 读路径中断化——管道注入 stdin 字节经 RX 中断回显实测通过；地址学三课（context 区 0x201000/使能区 stride 0x80/映射同步）全带锚点。余：virtio-blk/复活协议/S2+PI/crate 化 |
+| **M5b-1** | irq 桥原语（T9 ADR）：PLIC 初始化 + 查表发消息（try_send 非阻塞）+ uartd 读路径中断化 | ch9 前半（串口中断） | ✅ 2026-12-05（stdin 注入经 RX 中断回显实测；地址学三课锚点见 T9） |
+| **M5b-2** | ★**最小系统闭环**（T10 ADR）：sys_spawn（spawn 编排收拢为 spawn_client 单路径）+ uartd 行服务（行组装+ACK 门控）+ 最小收尸（OP_CHILD_EXIT 直达）+ shell 进程 + irq 桥线程化（trap 风暴翻案）+ 内核宿主 pid=0 | ch7 前半（shell 自举感） | ✅ 2026-12-05（六命令剧本全过 EXIT=0：hello/badptr/wildpage/deadloop 按需 spawn+收尸、foo unknown、exit 关灯；杀服务场景 B EXIT=124 语义保持。内核只剩调度/IPC/mm/trap/irq 桥五原语面，应用全部用户态按需创建） |
+| **M5c** | 驱动出核收尾：virtio-blk 块驱动 + 复活协议（reincarnation/超时 + 桥摘表）+ S2 优先级+PI（T7 三期）+ services/ 独立 crate（T1）+ VMO/句柄随行 | ch9 后半（中断驱动 IO） | ⬜（债单见 T8/T10 后果节） |
 | **M6** | 文件系统作为用户态服务（easy-fs 的教训：无锁并发债不再犯） | ch6（五层结构） | ⬜ |
-| **M7** | POSIX 兼容层 / 跑起真实程序（shell → 自举感） | ch7（argv/重定向） | ⬜ |
+| **M7** | POSIX 兼容层 / 跑起真实程序（argv/重定向/动态程序） | ch7（argv/重定向） | ◐ shell 自举感已由 M5b-2 提前兑现（烤内核应用表）；argv/重定向待块设备+FS |
 
 **风险预登记**（来自 rCore 的三条前车之鉴）：①IO 睡眠化前先给上层加锁（rCore ch9 的 Inode::find 挂死）；②恶意指针防御从第一天做（translated_* unwrap 五次欠账的教训）；③每章结束跑全量回归并审计"预期失败"清单（usertests 三个假失败的教训）。
 

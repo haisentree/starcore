@@ -63,6 +63,10 @@ pub const OP_DIE: usize = 2;
 pub const OP_ACK: usize = 3;
 /// irq 桥消息（内核 forward 发入 req 通道——数据面在设备寄存器，事件面在消息）
 pub const OP_IRQ: usize = 4;
+/// uartd → 读者（shell）：一行就绪（数据在读者 comm 页槽；ACK 前不复用行缓冲）
+pub const OP_RXLINE: usize = 5;
+/// 内核 → shell：子进程退出（最小收尸——通知直达，无 waitpid/僵尸态）
+pub const OP_CHILD_EXIT: usize = 6;
 /// 客户端通信页 VA（内核 spawn 注入映射；数据在用户页里，内核只投递）
 pub const SHARED_COMM_VA: usize = 0x0200_0000;
 pub const COMM_LEN_MAX: usize = 4096; // 12bit——m2 = (seq<<16)|len 的打包上限
@@ -74,6 +78,11 @@ pub fn getpid() -> isize {
 /// rdtime 经内核代读（U 态 rdtime 非法——mcounteren.time=0；内核态读 M2 已实测）
 pub fn gettime() -> usize {
     syscall(103, 0, 0, 0) as usize
+}
+
+/// 按应用编号 spawn（内核 APP 表镜像：0=hello 1=badptr 2=wildpage 3=deadloop）
+pub fn spawn_app(app_id: usize) -> isize {
+    syscall(104, app_id, 0, 0)
 }
 
 pub fn chan_send(h: usize, op: usize, arg: usize, arg2: usize) -> isize {

@@ -147,6 +147,9 @@ pub fn trap_handler(cx_user_va: usize) -> ! {
             stval,
             rd(CX_SEPC)
         );
+        // 最小收尸（M5b 闭环）：fault 杀死 = code -1，通知 shell
+        let pid = t.process.upgrade().map(|p| p.pid).unwrap_or(0);
+        crate::task::process::notify_exit(pid, -1);
         t.inner().status = ThreadStatus::Exited;
         schedule();
     } else {
@@ -187,6 +190,11 @@ pub fn trap_handler_k_addr() -> usize {
 ///   语义完全错位（kstack ctx vs cx 页、缺 syscall/fault 分发、无 trap_return）。
 pub fn trap_handler_addr() -> usize {
     trap_handler as *const () as usize
+}
+
+/// sys_spawn 用：__alltraps 链接地址（客户端 TrapContext 预存的跳板入口）
+pub fn trap_entry_addr() -> usize {
+    unsafe { __alltraps as *const () as usize }
 }
 
 /// spawn_user 用：trap_return 的链接地址（用户线程首次调度落点）

@@ -6,7 +6,7 @@
 #![no_std]
 #![no_main]
 
-use userapp::{chan_send, exit, gettime, getpid, uart_puts, HCHAN, OP_DIE};
+use userapp::{exit, gettime, uart_puts};
 
 // U 态 rdtime 非法（mcounteren.time=0，M5a 首跑实测 illegal_instruction stval=0xc0102573）
 // ——计时走内核代读 syscall，每 10k 次自旋查一次（ecall 频率可控）
@@ -26,6 +26,6 @@ pub extern "C" fn _start() -> ! {
         }
     }
     uart_puts("deadloop: survived 2s under preemption — exiting\n");
-    chan_send(HCHAN, OP_DIE, getpid() as usize, 0); // 场景 A：末位客户端关灯
+    // ★闭环（M5b）：不再发 DIE——关灯是 shell 的 "exit" 命令的职责
     exit(0);
 }
