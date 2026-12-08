@@ -3,7 +3,7 @@
 //! （rCore ch8 修复实验的两层防御，在 starcore 出生即内置。）
 //! PTE 标志位用裸常量（零依赖纪律：8 个 flag 不值得引 bitflags crate）。
 
-use crate::config::{PAGE_SIZE, PAGE_SIZE_BITS};
+use crate::config::PAGE_SIZE_BITS;
 use crate::mm::address::{PhysAddr, PhysPageNum, VirtAddr, VirtPageNum};
 use alloc::vec::Vec;
 use alloc::vec;

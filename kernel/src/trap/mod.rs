@@ -14,7 +14,6 @@
 
 use core::arch::{asm, global_asm};
 
-use crate::println;
 use crate::syscall::syscall;
 use crate::task::scheduler::{current, schedule};
 use crate::task::thread::ThreadStatus;
@@ -56,14 +55,14 @@ fn set_sscratch(v: usize) {
 
 /// 阶段 0（引导期，satp=0）：stvec 直指物理 __alltraps；sscratch=内核 handler（纪律）
 pub fn init_phys() {
-    set_stvec((unsafe { __alltraps as *const () as usize }));
-    set_sscratch((unsafe { trap_handler_k as *const () as usize }));
+    set_stvec(unsafe { __alltraps as *const () as usize });
+    set_sscratch(unsafe { trap_handler_k as *const () as usize });
 }
 
 /// 内核态入口（trap_handler_k Rust 入口首行调用——残留窗口归零防御）
 pub fn set_kernel_entry() {
-    set_stvec((unsafe { __alltraps_k as *const () as usize }));
-    set_sscratch((unsafe { trap_handler_k as *const () as usize }));
+    set_stvec(unsafe { __alltraps_k as *const () as usize });
+    set_sscratch(unsafe { trap_handler_k as *const () as usize });
 }
 
 /// 跳板页的用户态 stvec：stext 物理页恒等 VA + __alltraps 页内偏移
@@ -107,7 +106,7 @@ pub fn trap_handler_k(ctx_kstack: usize) -> usize {
 /// 用户态 trap 处理（跳板 jr 进入；内核 AS 下 cx 物理直访）。
 /// cx_user_va = 用户 AS 视角 TrapContext VA（__restore 返回用）。
 #[unsafe(no_mangle)]
-pub fn trap_handler(cx_user_va: usize) -> ! {
+pub fn trap_handler(_cx_user_va: usize) -> ! {
     // ★ 残留窗口归零防御（rCore 无此行）
     set_kernel_entry();
 
@@ -182,7 +181,7 @@ pub fn trap_return() -> ! {
 
 /// spawn_user 用：内核 trap handler 链接地址（内核态 sscratch 纪律用）
 pub fn trap_handler_k_addr() -> usize {
-    (unsafe { trap_handler_k as *const () as usize })
+    unsafe { trap_handler_k as *const () as usize }
 }
 
 /// spawn_user 用：【用户态】trap_handler 链接地址（TrapContext 预存 36 槽）。

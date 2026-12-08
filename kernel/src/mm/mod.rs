@@ -3,10 +3,9 @@ pub mod frame_allocator;
 pub mod memory_set;
 pub mod page_table;
 
-pub use address::{PhysAddr, PhysPageNum, VirtAddr, VirtPageNum};
+pub use address::{PhysPageNum, VirtAddr};
 pub use frame_allocator::{frame_alloc, FrameTracker};
 pub use memory_set::MemorySet;
-pub use page_table::PageTable;
 
 pub const PAGE_SIZE: usize = address::PAGE_SIZE;
 pub const PAGE_SIZE_BITS: usize = address::PAGE_SIZE_BITS;

@@ -8,7 +8,7 @@ use crate::caps::{RIGHT_READ, RIGHT_WRITE};
 use crate::ipc::Channel;
 use crate::mm::MemorySet;
 use alloc::sync::{Arc, Weak};
-use alloc::vec::{self, Vec};
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ptr::addr_of_mut;
 
@@ -232,7 +232,7 @@ impl Process {
     ) -> Option<Arc<Self>> {
         use crate::task::scheduler;
         use crate::task::thread::Thread;
-        use crate::mm::memory_set::{TRAP_CONTEXT_VA, USER_STACK_TOP};
+        use crate::mm::memory_set::USER_STACK_TOP;
 
         let (mut as_obj, entry, cx_pa) = MemorySet::new_user(elf_data, trap_entry_pa)?;
 

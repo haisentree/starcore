@@ -6,7 +6,7 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::mem;
-use core::ptr::{null, null_mut};
+use core::ptr::null_mut;
 
 const HEAP_POOL_SIZE: usize = 256 * 1024; // 256KiB 内核堆
 

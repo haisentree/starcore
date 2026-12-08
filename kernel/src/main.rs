@@ -34,7 +34,7 @@ static SHELL_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown
 use caps::{Handle, KernelObject, RIGHT_READ, RIGHT_WRITE};
 use ipc::{Channel, Message};
 use task::process::{set_req_chan, set_uartd, spawn_client, Process, SpawnInject};
-use task::scheduler::{current, run_tasks, spawn_thread, yield_now};
+use task::scheduler::{current, run_tasks, yield_now};
 
 unsafe extern "C" {
     fn sbss();
@@ -125,7 +125,7 @@ pub fn rust_main() -> ! {
     clear_bss();
 
     trap::init_phys();
-    let stvec_trampoline = mm::init((unsafe { __alltraps as *const () as usize }));
+    let stvec_trampoline = mm::init(unsafe { __alltraps as *const () as usize });
     // 三项翻译验证（M3 复检，已内嵌于 mm::init 打印）
     trap::init_trampoline(stvec_trampoline);
     let sv: usize;
@@ -153,7 +153,7 @@ pub fn rust_main() -> ! {
     //   "挂 pending + 唤醒"，重试在可调度上下文完成（trap 风暴饿死消费者的教训）
     let root = Process::new_kernel_host();
     crate::task::process::register_process(root.clone());
-    let irqd = crate::task::scheduler::spawn_thread(irq::bridge_thread as usize, &root);
+    let irqd = crate::task::scheduler::spawn_thread(irq::bridge_thread as *const () as usize, &root);
     irq::set_irqd(irqd);
 
     // uartd（pid=1）：UART MMIO 授权 + req 通道 + shell 的 ack 通道（idx1——

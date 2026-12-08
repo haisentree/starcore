@@ -5,7 +5,7 @@
 #![no_std]
 #![no_main]
 
-use userapp::{exit, uart_puts};
+use userapp::uart_puts;
 use core::arch::asm;
 
 #[unsafe(no_mangle)]

@@ -13,7 +13,6 @@ use crate::task::process::Process;
 use crate::task::thread::{TaskContext, Thread, ThreadStatus};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::ptr::addr_of_mut;
 

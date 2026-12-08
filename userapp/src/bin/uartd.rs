@@ -20,7 +20,7 @@ const UART_BASE: usize = 0x1000_0000; // THR/RBR=+0 IER=+1 FCR=+2 LSR=+5
 const UARTD_COMM_BASE: usize = 0x0300_0000; // 槽 = 客户端 pid（内核编排镜像）
 const HCHAN: usize = 1usize << 48; // req 通道句柄（idx0）
 // 回程句柄：本进程句柄表 idx = 客户端 pid - 1（内核按 spawn 顺序注入 ack 通道）
-const hack: fn(usize) -> usize = |pid| (1usize << 48) | (pid - 1);
+const HACK: fn(usize) -> usize = |pid| (1usize << 48) | (pid - 1);
 const SHELL_PID: usize = 2; // 读订阅者（闭环形态：内核只生 uartd+shell）
 
 const LINE_CAP: usize = 96;
@@ -69,7 +69,7 @@ fn deliver_line() {
         for i in 0..LINE_LEN {
             slot.add(i).write_volatile(LINE[i]);
         }
-        chan_send(hack(SHELL_PID), OP_RXLINE, RX_SEQ, LINE_LEN);
+        chan_send(HACK(SHELL_PID), OP_RXLINE, RX_SEQ, LINE_LEN);
         ACK_WAIT = RX_SEQ;
         LINE_LEN = 0;
     }
@@ -166,7 +166,7 @@ pub extern "C" fn _start() -> ! {
                     }
                 }
                 // 回执协议：处理完即 ACK（客户端 ACK 前不覆写共享页）
-                chan_send(hack(pid), OP_ACK, seq, 0);
+                chan_send(HACK(pid), OP_ACK, seq, 0);
             }
             OP_IRQ => on_rx(),
             OP_ACK => {

@@ -3,7 +3,7 @@
 
 use crate::config::{TRAMPOLINE, UART_BASE};
 use crate::elf::{elf_flags_to_pte, parse_elf};
-use crate::mm::address::{PhysAddr, PhysPageNum, VirtAddr, VirtPageNum};
+use crate::mm::address::{PhysAddr, PhysPageNum, VirtAddr};
 use alloc::vec::Vec;
 use crate::mm::frame_allocator::{frame_alloc, FrameTracker};
 use crate::mm::page_table::{PageTable, FLAG_R, FLAG_U, FLAG_W, FLAG_X};
@@ -55,11 +55,11 @@ impl MemorySet {
         let mut ms = Self { page_table: PageTable::new(), frames: Vec::new() };
         let pt = &mut ms.page_table;
 
-        map_id_range(pt, (unsafe { stext as *const () as usize }), (unsafe { etext as *const () as usize }), FLAG_R | FLAG_X);
-        map_id_range(pt, (unsafe { srodata as *const () as usize }), (unsafe { erodata as *const () as usize }), FLAG_R);
-        map_id_range(pt, (unsafe { sdata as *const () as usize }), (unsafe { edata as *const () as usize }), FLAG_R | FLAG_W);
-        map_id_range(pt, (unsafe { sbss as *const () as usize }), (unsafe { ebss as *const () as usize }), FLAG_R | FLAG_W);
-        map_id_range(pt, (unsafe { ekernel as *const () as usize }), crate::config::MEMORY_END, FLAG_R | FLAG_W);
+        map_id_range(pt, unsafe { stext as *const () as usize }, unsafe { etext as *const () as usize }, FLAG_R | FLAG_X);
+        map_id_range(pt, unsafe { srodata as *const () as usize }, unsafe { erodata as *const () as usize }, FLAG_R);
+        map_id_range(pt, unsafe { sdata as *const () as usize }, unsafe { edata as *const () as usize }, FLAG_R | FLAG_W);
+        map_id_range(pt, unsafe { sbss as *const () as usize }, unsafe { ebss as *const () as usize }, FLAG_R | FLAG_W);
+        map_id_range(pt, unsafe { ekernel as *const () as usize }, crate::config::MEMORY_END, FLAG_R | FLAG_W);
         map_id_range(pt, UART_BASE, UART_BASE + PAGE_SIZE, FLAG_R | FLAG_W);
         // PLIC 寄存器页（M5b irq 桥）：优先级表/pending/使能区/hart0-S 态 context
         // ★context 区地址 = 0x20_0000 + 0x1000*ctx（旧式 0x20_1000+0x2000*ctx 落到

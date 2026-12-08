@@ -6,8 +6,6 @@
 use alloc::vec::Vec;
 use crate::caps::{Handle, KernelObject, RIGHT_READ, RIGHT_WRITE};
 use crate::ipc::{Channel, Message};
-use crate::mm;
-use crate::println;
 use crate::task::scheduler::{current, schedule};
 use crate::task::thread::ThreadStatus;
 
@@ -36,7 +34,7 @@ static DEADLOOP_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unkn
 
 /// 分发入口。cx_pa = 当前线程 TrapContext 物理基址（参数读取用）。
 /// M5a：参数槽扩到 4（a0~a3 = x10~x13）——channel 消息三数据字 + 句柄。
-pub fn syscall(id: usize, args: [usize; 4], cx_pa: usize) -> isize {
+pub fn syscall(id: usize, args: [usize; 4], _cx_pa: usize) -> isize {
     match id {
         SYSCALL_WRITE => sys_write(args[0], args[1], args[2]),
         SYSCALL_EXIT => sys_exit(args[0] as i32),
@@ -85,7 +83,7 @@ fn sys_spawn(app_id: usize) -> isize {
 fn lookup_channel(h: usize, need: u32) -> Option<(alloc::sync::Arc<crate::task::thread::Thread>, alloc::sync::Arc<Channel>)> {
     let t = current();
     let proc = t.process.upgrade()?;
-    let pid = proc.pid;
+    let _pid = proc.pid;
     match proc.handles.get(h as Handle, need) {
         Some(KernelObject::Channel(c)) => Some((t, c)),
         _ => None,

@@ -4,7 +4,121 @@
 
 > 本仓库是工程主体；理论基础在 [notebook](../notebook) 仓库 `noting/os-study/`（rCore-Tutorial-v3 ch1~ch9 精读九篇，全部完结）；逐行参照实现在 [code-reading](../code-reading) 仓库 `rcore-ch1`~`rcore-ch9` 分支。
 
-## 一、目标与非目标
+## 一、起步
+
+### 1. 介绍
+
+**starcore 是一个 Rust + 微内核 + RISC-V RV64 的自研教学内核。** 设计哲学是"内核只留最小集合"（以 seL4 为标尺）：内核只保留**任务、IPC、内存**三个原语，驱动、文件系统、网络全部拆到用户态进程。
+
+| 关键点 | 说明 |
+| --- | --- |
+| 语言/架构 | Rust（no_std 内核）+ RISC-V RV64（QEMU virt 机型起步，单核） |
+| 当前进度 | **M5b-2 最小系统闭环** ✅：shell + sys_spawn + uartd 行服务 + 最小收尸 + PLIC 中断桥；内核只剩调度/IPC/mm/trap/irq 桥五个原语面，应用全部用户态按需创建（详见 §四 路线图） |
+| 方法论 | 每个里程碑带实测锚点（GDB/QEMU -d/对照实验），设计决策写成 ADR 放 `docs/decisions/`（详见 §八 工作流） |
+| 工具链 | rustc 1.100.1（`rust-toolchain.toml` 钉定）、QEMU 8.2.2、RustSBI 固件引导、gdb-multiarch 调试（实测版本见 §七） |
+
+### 2. 目录介绍
+
+```text
+starcore/
+├── Makefile               # 构建入口：build / run / disasm / clean / env
+├── rust-toolchain.toml    # 工具链钉定（stable 1.100.1 + rust-src + llvm-tools）
+├── .cargo/config.toml     # 仓库级 target：riscv64gc-unknown-none-elf
+│
+├── kernel/                # ★ 内核本体（no_std crate，链接到 0x80200000）
+│   ├── src/main.rs        #   内核入口与初始化主线
+│   ├── src/linker.ld      #   链接脚本：内核基址 0x80200000
+│   ├── src/entry.asm      #   入口汇编（栈设置 → rust_main）
+│   ├── src/caps.rs        #   capability 权限模型（句柄/配额）
+│   ├── src/ipc.rs         #   同步 IPC（rendezvous 消息传递）
+│   ├── src/task/          #   任务子系统：线程/进程/调度器/__switch 上下文切换
+│   ├── src/mm/            #   内存管理：SV39 页表/物理帧分配/地址空间
+│   ├── src/trap/          #   陷入处理：trap.S 双跳板 + 内核 trap handler
+│   ├── src/irq.rs         #   irq 桥：PLIC 查表发消息（中断 → 用户态驱动）
+│   ├── src/syscall.rs     #   syscall 边界（带恶意指针防御）
+│   └── src/…              #   uart/console/sbi/timer/heap/sync/elf/lang_items
+│
+├── userapp/               # ★ 用户态程序 crate（独立链接脚本，独立页表加载）
+│   ├── src/bin/shell.rs   #   shell 进程：六命令剧本（spawn 按需创建应用）
+│   ├── src/bin/uartd.rs   #   串口驱动服务（U 态直写 MMIO + 行组装 + ACK 门控）
+│   ├── src/bin/hello.rs   #   经 IPC 输出 hello
+│   ├── src/bin/badptr.rs  #   恶意指针攻击样本 → 应被 syscall 拒绝（-1）
+│   ├── src/bin/wildpage.rs#   U 位页攻击样本 → 应被 fault-killed
+│   ├── src/bin/deadloop.rs#   死循环样本 → 应被时间片抢占
+│   └── src/lib.rs         #   用户态运行时（syscall 封装，libc 替代）
+│
+├── bootloader/
+│   └── rustsbi-qemu.bin   # SBI 固件（D1-a 路线：固件跑 M 态，内核跑 S 态）
+│
+├── tools/
+│   └── gdb-trace-restore.sh  # GDB 单步取证脚本（断在 __restore_user 跳板链路）
+│
+└── docs/                  # 设计笔记与 ADR 决策记录
+    ├── decisions/         #   D1（SBI 路线）+ T1~T10（原语定型决策）
+    ├── positioning.md     #   项目定位/差异化轴
+    ├── arch-layering.md   #   架构分层
+    └── borrowing.md       #   借用与所有权在内核中的实践
+```
+
+### 3. 运行
+
+**环境准备（一次性）：**
+
+```bash
+make env    # 自动安装 riscv64gc-unknown-none-elf target + cargo-binutils
+# 每个新 shell 会话：
+export PATH="$HOME/.cargo/bin:$PATH"
+```
+
+**编译与链接（一条命令完成）：**
+
+```bash
+make build
+```
+
+流程分解：编译 userapp 六个应用 → 编译 kernel（按 `kernel/src/linker.ld` 链接为 ELF）→ `rust-objcopy` 剥离成裸二进制 `kernel.bin`（供 QEMU 直载）。
+
+**运行：**
+
+```bash
+make run
+```
+
+等价于：
+
+```bash
+qemu-system-riscv64 -machine virt -serial stdio -display none \
+    -bios bootloader/rustsbi-qemu.bin \
+    -device loader,file=kernel.bin,addr=0x80200000
+```
+
+- RustSBI 先启动（M 态），再把 `kernel.bin` 装载到物理地址 `0x80200000` 跳入内核（S 态）
+- `-serial stdio`：终端即串口——**敲入的字符经 UART RX 中断 → irq 桥 → uartd 行服务 → shell**，输出原路返回
+- shell 可用命令：`hello`（IPC 输出）、`badptr`/`wildpage`（攻击样本，应被防御/击杀）、`deadloop`（验证抢占）、`foo`（unknown 提示）、`exit`（干净关机，EXIT=0）
+
+**调试（GDB 两终端法）：**
+
+```bash
+# 终端 1：QEMU 加 -s 开 gdbstub（监听 localhost:1234）
+cd kernel && qemu-system-riscv64 -machine virt -serial stdio -display none \
+    -bios ../bootloader/rustsbi-qemu.bin \
+    -device loader,file=target/riscv64gc-unknown-none-elf/release/kernel.bin,addr=0x80200000 -s
+
+# 终端 2：一键断点单步
+bash tools/gdb-trace-restore.sh
+```
+
+> 必须用 `gdb-multiarch`（原生 gdb 不支持 RISC-V）。
+
+**辅助与收尾：**
+
+```bash
+make disasm    # 反汇编内核（源码交错），less 查看
+make clean     # cargo clean
+pkill -9 -f "[q]emu-system-riscv64"   # QEMU 卡死时强制收尾
+```
+
+## 二、目标与非目标
 
 | 目标 ✅ | 非目标 ❌ |
 | --- | --- |
@@ -16,7 +130,7 @@
 
 **微内核的"小"以 seL4 为标尺**：内核 = IPC + 调度 + 基本内存管理，其余皆是用户进程。
 
-## 二、对照组（站在谁的肩膀上）
+## 三、对照组（站在谁的肩膀上）
 
 | 项目 | 学什么 | 差异点 |
 | --- | --- | --- |
@@ -25,12 +139,12 @@
 | MINIX3 | 容错思想：驱动崩溃自动重启 | |
 | rCore-Tutorial-v3 | 宏内核教学基线（九篇精读的经验来源）——**很多东西先抄它再拆它** | rCore 是宏内核：所有服务在内核态，starcore 要拆出去 |
 
-## 三、里程碑路线图
+## 四、里程碑路线图
 
 | 里程碑 | 内容 | 对应精读经验 | 状态 |
 | --- | --- | --- | --- |
 | **M0** | 仓库骨架：蓝图/工具链/布局规划 | — | ✅ 本期 |
-| **M1** | 内核第一条指令 + UART 输出（起点形态见 §四 决策 D1） | ch1 裸机/rustsbi 两条路都趟过 | ✅ 2026-12-04（提交 3c2d8f1：MMIO 直写 UART + SRST 关机，三连踩坑实录见 notebook M1 篇） |
+| **M1** | 内核第一条指令 + UART 输出（起点形态见 §五 决策 D1） | ch1 裸机/rustsbi 两条路都趟过 | ✅ 2026-12-04（提交 3c2d8f1：MMIO 直写 UART + SRST 关机，三连踩坑实录见 notebook M1 篇） |
 | **M2** | Trap + 时钟中断 + 协作调度 | ch2/ch3（__switch/时间片） | ✅ 2026-12-04（提交 fbd97cd：trap 全量保存 + 100Hz 时钟穿插 + 三执行流协作 10 轮；clobber_abi 幽灵 fault 教训见 notebook M2 篇） |
 | **M3** | 物理帧分配 + SV39 页表 + 内核隔离 | ch4（FrameTracker RAII/恒等映射/跳板） | ✅ 2026-12-04（提交 048f015：FrameTracker/SV39/跳板双映射+sscratch 绝对跳纪律/欠账⑤原生防御三项翻译验证全过；手写堆两 bug GDB 取证实录见 notebook M3 篇） |
 | **M4** | ★**微内核分水岭**：任务（线程）+ IPC（同步消息传递）+ 基本内存管理三原语定型 | ch5/ch8（TCB/调度/睡眠唤醒） | ✅ 2026-12-04（提交 7bc8829：caps/ipc/task 三原语落地 + T2~T6 五份 ADR；rendezvous 三轮/伪造句柄失效/配额 DoS closed 全绿——notebook M4 篇） |
@@ -44,7 +158,7 @@
 
 **风险预登记**（来自 rCore 的三条前车之鉴）：①IO 睡眠化前先给上层加锁（rCore ch9 的 Inode::find 挂死）；②恶意指针防御从第一天做（translated_* unwrap 五次欠账的教训）；③每章结束跑全量回归并审计"预期失败"清单（usertests 三个假失败的教训）。
 
-## 四、待定架构决策（M1~M4 开工时定，先留白）
+## 五、待定架构决策（M1~M4 开工时定，先留白）
 
 | # | 决策 | 选项 | 倾向 |
 | --- | --- | --- | --- |
@@ -56,7 +170,7 @@
 | D4 | 单核还是直接 -smp | 单核先行（UPSafeCell 类工具）/ 直接多核（spinlock + 内存序） | 单核先行，多核列为独立里程碑（这是 rCore 没教的最大盲区，届时参考 xv6-riscv locks lab） |
 | D5 | 异步执行器 | 内核内自研 executor / 引入现有库 | 远期；与 ch8 协程对照经验衔接 |
 
-## 五、仓库布局规划（M1 起逐步成形）
+## 六、仓库布局规划（M1 起逐步成形）
 
 ```text
 starcore/
@@ -70,7 +184,7 @@ starcore/
 └── tools/                 # 构建/调试辅助（xtask 候选）
 ```
 
-## 六、工具链与环境（实测版本）
+## 七、工具链与环境（实测版本）
 
 | 组件 | 版本 | 备注 |
 | --- | --- | --- |
@@ -82,6 +196,6 @@ starcore/
 
 > 环境备忘：每个 shell 会话 `export PATH="$HOME/.cargo/bin:$PATH"`；QEMU 收尾用 `pkill -9 -f "[q]emu-system-riscv64"`；GitHub 间歇阻断时 fetch 走 `https://gh-proxy.com/https://github.com/...`。
 
-## 七、里程碑工作流（沿用 os-study 九章验证过的流水线）
+## 八、里程碑工作流（沿用 os-study 九章验证过的流水线）
 
 每里程碑四步：**基线设计 → 实现与首跑 → 解剖实测（带锚点）→ 笔记回档**。设计笔记放 `docs/`，验证性实验的对照代码进本仓库独立分支（`starcore-exp/<主题>`），学习笔记仍归 notebook 仓库。

@@ -2,7 +2,6 @@ use core::arch::asm;
 use core::ptr::addr_of_mut;
 
 use crate::sbi;
-use crate::println;
 
 const TICKS_PER_SEC: usize = 100;
 // QEMU virt 平台 time/cycle 频率 10MHz（ch3 实测锚点：rdtime 与 set_timer 同频）
