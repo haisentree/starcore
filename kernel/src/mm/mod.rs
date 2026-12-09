@@ -1,5 +1,7 @@
 pub mod address;
+pub mod elf;
 pub mod frame_allocator;
+pub mod heap;
 pub mod memory_set;
 pub mod page_table;
 
@@ -22,7 +24,7 @@ pub fn kernel_space() -> &'static mut MemorySet {
 /// M3 初始化：clear_bss 之后、任何堆使用之前调用。
 /// 返回跳板形态的 stvec 值（trap::init_trampoline 用）。
 pub fn init(trap_entry_pa: usize) -> usize {
-    crate::heap::init_heap();
+    heap::init_heap();
     frame_allocator::init_frame_allocator(ekernel_symbol());
     let space = MemorySet::new_kernel(trap_entry_pa);
     let stvec = space.trampoline_stvec(trap_entry_pa);

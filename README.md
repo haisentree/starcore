@@ -27,16 +27,17 @@ starcore/
 │
 ├── kernel/                # ★ 内核本体（no_std crate，链接到 0x80200000）
 │   ├── src/main.rs        #   内核入口与初始化主线
-│   ├── src/linker.ld      #   链接脚本：内核基址 0x80200000
-│   ├── src/entry.asm      #   入口汇编（栈设置 → rust_main）
+│   ├── src/boot/          #   启动与内存布局（平台专属物）
+│   │   ├── entry.asm      #     入口汇编（栈设置 → rust_main）
+│   │   └── linker.ld      #     链接脚本：内核基址 0x80200000
 │   ├── src/caps.rs        #   capability 权限模型（句柄/配额）
 │   ├── src/ipc.rs         #   同步 IPC（rendezvous 消息传递）
 │   ├── src/task/          #   任务子系统：线程/进程/调度器/__switch 上下文切换
-│   ├── src/mm/            #   内存管理：SV39 页表/物理帧分配/地址空间
+│   ├── src/mm/            #   内存管理：SV39 页表/物理帧分配/地址空间/内核堆/ELF 解析
 │   ├── src/trap/          #   陷入处理：trap.S 双跳板 + 内核 trap handler
 │   ├── src/irq.rs         #   irq 桥：PLIC 查表发消息（中断 → 用户态驱动）
 │   ├── src/syscall.rs     #   syscall 边界（带恶意指针防御）
-│   └── src/…              #   uart/console/sbi/timer/heap/sync/elf/lang_items
+│   └── src/…              #   uart/console/sbi/timer/sync/lang_items
 │
 ├── userapp/               # ★ 用户态程序 crate（独立链接脚本，独立页表加载）
 │   ├── src/bin/shell.rs   #   shell 进程：六命令剧本（spawn 按需创建应用）
@@ -76,7 +77,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 make build
 ```
 
-流程分解：编译 userapp 六个应用 → 编译 kernel（按 `kernel/src/linker.ld` 链接为 ELF）→ `rust-objcopy` 剥离成裸二进制 `kernel.bin`（供 QEMU 直载）。
+流程分解：编译 userapp 六个应用 → 编译 kernel（按 `kernel/src/boot/linker.ld` 链接为 ELF）→ `rust-objcopy` 剥离成裸二进制 `kernel.bin`（供 QEMU 直载）。
 
 **运行：**
 

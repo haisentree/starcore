@@ -7,8 +7,6 @@ extern crate alloc;
 mod console;
 mod caps;
 mod config;
-mod elf;
-mod heap;
 mod ipc;
 mod irq;
 mod lang_items;
@@ -25,7 +23,7 @@ use alloc::sync::Arc;
 use core::arch::global_asm;
 use core::ptr::addr_of_mut;
 
-global_asm!(include_str!("entry.asm"));
+global_asm!(include_str!("boot/entry.asm"));
 
 // 开机服务 ELF（应用 ELF 表在 syscall.rs——闭环后应用由 shell 按需 spawn）
 static UARTD_ELF: &[u8] = include_bytes!("../../userapp/target/riscv64gc-unknown-none-elf/release/uartd");

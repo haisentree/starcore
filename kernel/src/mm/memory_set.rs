@@ -2,7 +2,7 @@
 //! 欠账纪律：翻译全 Option（⑤）、新帧清零（④）——出生即内置。
 
 use crate::config::{TRAMPOLINE, UART_BASE};
-use crate::elf::{elf_flags_to_pte, parse_elf};
+use crate::mm::elf::{elf_flags_to_pte, parse_elf};
 use crate::mm::address::{PhysAddr, PhysPageNum, VirtAddr};
 use alloc::vec::Vec;
 use crate::mm::frame_allocator::{frame_alloc, FrameTracker};

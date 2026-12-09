@@ -48,12 +48,12 @@ pub struct PageTable {
 
 impl PageTable {
     pub fn new() -> Self {
-        crate::println!("[pt dbg] before frame_alloc, heap head = {:#x}", crate::heap::debug_head());
+        crate::println!("[pt dbg] before frame_alloc, heap head = {:#x}", crate::mm::heap::debug_head());
         let frame = frame_alloc().expect("pt: alloc root frame failed");
-        crate::println!("[pt dbg] frame_alloc ok, heap head = {:#x}", crate::heap::debug_head());
+        crate::println!("[pt dbg] frame_alloc ok, heap head = {:#x}", crate::mm::heap::debug_head());
         let root = frame.ppn();
         let v = vec![frame];
-        crate::println!("[pt dbg] vec![frame] ok, heap head = {:#x}", crate::heap::debug_head());
+        crate::println!("[pt dbg] vec![frame] ok, heap head = {:#x}", crate::mm::heap::debug_head());
         Self { root_ppn: root, frames: v }
     }
 
