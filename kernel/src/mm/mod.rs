@@ -40,5 +40,5 @@ unsafe extern "C" {
 }
 
 fn ekernel_symbol() -> usize {
-    unsafe { ekernel as *const () as usize }
+    ekernel as *const () as usize
 }

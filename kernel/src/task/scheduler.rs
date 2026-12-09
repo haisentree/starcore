@@ -80,7 +80,7 @@ pub fn run_tasks() -> ! {
                     };
                     let stvec_v: usize;
                     unsafe { asm!("csrr {}, stvec", out(reg) stvec_v); }
-                    let alltraps_k = unsafe { crate::trap::__alltraps_k_addr() };
+                    let alltraps_k = crate::trap::__alltraps_k_addr();
                     println!(
                         "[sched] dispatch tid={} cx.ra={:#x} cx.sp={:#x} stvec_before={:#x} (alltraps_k={:#x})",
                         tid, ra, sp, stvec_v, alltraps_k
@@ -116,14 +116,6 @@ pub fn run_tasks() -> ! {
             }
         }
     }
-}
-
-/// 主动让出：当前线程回就绪队列尾，idle 接管
-pub fn yield_now() {
-    let t = current();
-    t.inner().status = ThreadStatus::Ready;
-    ready_queue().push_back(t.clone());
-    schedule();
 }
 
 /// 阻塞：当前线程状态置 Blocked 且**不入就绪队列**

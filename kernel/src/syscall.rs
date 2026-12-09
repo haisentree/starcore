@@ -87,7 +87,6 @@ fn lookup_channel(h: usize, need: u32) -> Option<(alloc::sync::Arc<crate::task::
     match proc.handles.get(h as Handle, need) {
         Some(KernelObject::Channel(c)) => Some((t, c)),
         _ => None,
-        None => None,
     }
 }
 
@@ -121,10 +120,10 @@ fn sys_recv(h: usize, buf_va: usize) -> isize {
         for (j, b) in bytes.iter().enumerate() {
             let va = buf_va + i * 8 + j;
             match as_ref.translate(crate::mm::VirtAddr::from(va)) {
-                Some(pa) => unsafe {
+                Some(pa) => {
                     crate::mm::address::PhysPageNum(pa.0 >> 12).bytes_array()
                         [(pa.0 & 0xfff) as usize] = *b;
-                },
+                }
                 None => {
                     println!("[syscall] recv: bad buffer va={:#x} — rejected (-1)", buf_va);
                     return -1;
@@ -151,7 +150,7 @@ fn sys_write(fd: usize, buf_va: usize, len: usize) -> isize {
     let mut out = Vec::new();
     for i in 0..len {
         match as_ref.translate(crate::mm::VirtAddr::from(buf_va + i)) {
-            Some(pa) => unsafe {
+            Some(pa) => {
                 out.push(crate::mm::address::PhysPageNum(pa.0 >> 12).bytes_array()
                     [(pa.0 & 0xfff) as usize]);
             },

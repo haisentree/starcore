@@ -1,7 +1,6 @@
 //! 全局常量（M3）。MMIO 地址、页表布局等 arch 相关常量的集中地（T1 ADR 纪律：
 //! arch 相关物集中在少数文件——本文件将来归入 arch/riscv64/）。
 
-pub const PAGE_SIZE: usize = 4096;
 pub const PAGE_SIZE_BITS: usize = 12;
 
 /// SV39 三级页表的跳板页：虚地址高半区最后一页（合法 canonical 高地址）。

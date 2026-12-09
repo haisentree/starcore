@@ -15,8 +15,11 @@ pub const FLAG_R: u8 = 1 << 1;
 pub const FLAG_W: u8 = 1 << 2;
 pub const FLAG_X: u8 = 1 << 3;
 pub const FLAG_U: u8 = 1 << 4;
+#[allow(dead_code)] // Sv39 规范位全集（G/A/D 当前未消费：硬件 A/D 位启用或全局映射时接通）
 pub const FLAG_G: u8 = 1 << 5;
+#[allow(dead_code)] // 同上
 pub const FLAG_A: u8 = 1 << 6;
+#[allow(dead_code)] // 同上
 pub const FLAG_D: u8 = 1 << 7;
 
 #[derive(Copy, Clone)]
@@ -29,6 +32,7 @@ impl PageTableEntry {
     pub fn new(ppn: PhysPageNum, flags: u8) -> Self {
         Self { bits: ppn.0 << 10 | flags as usize }
     }
+    #[allow(dead_code)] // unmap 的搭子（反映射清位）——随 unmap 一并预埋
     pub fn empty() -> Self {
         Self { bits: 0 }
     }
@@ -100,6 +104,7 @@ impl PageTable {
         *pte = PageTableEntry::new(ppn, flags | FLAG_V);
     }
 
+    #[allow(dead_code)] // 反映射原语：进程退出回收/M6 FS 緩存逐出时接通
     pub fn unmap(&mut self, vpn: VirtPageNum) {
         let pte = self.find_pte(vpn).expect("pt: vpn not mapped before unmap");
         assert!(pte.is_valid(), "pt: vpn invalid before unmap");

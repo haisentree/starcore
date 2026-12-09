@@ -112,11 +112,7 @@ pub struct SpawnInject {
     pub handles: Vec<(KernelObject, u8, u32)>,
 }
 
-impl SpawnInject {
-    pub fn empty() -> Self {
-        Self { device_pages: Vec::new(), shared_pages: Vec::new(), handles: Vec::new() }
-    }
-}
+impl SpawnInject {}
 
 /// 共享通信帧登记（生命周期=系统全局——VMO 引用计数共享是 M5b 债）。
 /// 若挂进某个 Process 的 frames，进程退出即归还 → 对端映射变悬空（UAF），
@@ -144,33 +140,32 @@ pub struct Process {
     // M5a：UnsafeCell 内部化——spawn 后、点火前补挂共享页（&self 方法，单核纪律）
     pub address_space: UnsafeCell<Option<MemorySet>>,
     pub handles: HandleTable,
+    #[allow(dead_code)] // T6 账本：charge/refund 走裸指针读写，rustc 静态分析不跟踪；M5c+ 强制层消费 quota()
     quota: UnsafeCell<isize>,         // T6：内存配额（页数）——M5a 起真实扣账
     threads: core::cell::UnsafeCell<Vec<Weak<crate::task::thread::Thread>>>,
 }
 
 static mut PID_ALLOCATOR: usize = 1; // 0 保留给内核本体
-pub const IDLE_PID: usize = 1;
 
 impl Process {
     pub fn new_kernel_host() -> Arc<Self> {
-        unsafe {
-            // ★pid=0（"0 保留给内核本体"落地）——M5b 实测：宿主若走分配器会抢走
-            //   pid=1，把 uartd/shell 的协议常量（hack(pid)=idx(pid-1)、SHELL_PID=2）
-            //   整体挤错位 → uartd ACK miss + 行投递 store fault（stval=0x3002000）。
-            //   宿主无用户态语义，不该占用户 pid。
-            let pid = 0;
-            Arc::new(Self {
-                pid,
-                // M4a：全部进程共享内核 AS（用户态独立 AS 于 M4b）
-                address_space: UnsafeCell::new(None), // host 进程：内核线程跑全局 KERNEL_SPACE
-                handles: HandleTable::new(),
-                quota: UnsafeCell::new(256), // 256 页配额（demo 起始值）
-                threads: core::cell::UnsafeCell::new(Vec::new()),
-            })
-        }
+        // ★pid=0（"0 保留给内核本体"落地）——M5b 实测：宿主若走分配器会抢走
+        //   pid=1，把 uartd/shell 的协议常量（hack(pid)=idx(pid-1)、SHELL_PID=2）
+        //   整体挤错位 → uartd ACK miss + 行投递 store fault（stval=0x3002000）。
+        //   宿主无用户态语义，不该占用户 pid。
+        let pid = 0;
+        Arc::new(Self {
+            pid,
+            // M4a：全部进程共享内核 AS（用户态独立 AS 于 M4b）
+            address_space: UnsafeCell::new(None), // host 进程：内核线程跑全局 KERNEL_SPACE
+            handles: HandleTable::new(),
+            quota: UnsafeCell::new(256), // 256 页配额（demo 起始值）
+            threads: core::cell::UnsafeCell::new(Vec::new()),
+        })
     }
 
     /// T6 配额接口：申请 n 页配额（成功则扣减并返回 true；不足拒绝=M5 DoS 防御闭环）
+    #[allow(dead_code)] // T6 账本 API：原读者 task_a 配额演示已删；M5c+ 配额强制层接通（当前配额由 spawn_user 直填）
     pub fn charge(&self, pages: isize) -> bool {
         let q = self.quota.get();
         unsafe {
@@ -183,12 +178,14 @@ impl Process {
         }
     }
 
+    #[allow(dead_code)] // T6 账本 API（同 charge）
     pub fn refund(&self, pages: isize) {
         unsafe {
             *self.quota.get() += pages;
         }
     }
 
+    #[allow(dead_code)] // T6 账本 API（同 charge）
     pub fn quota(&self) -> isize {
         unsafe { *self.quota.get() }
     }
@@ -343,7 +340,7 @@ pub fn all_user_processes_exited() -> bool {
             // ★内核 host 进程（无 AS，如 bridge 线程宿主）不计入——其线程永不退出
             Some(table) if !table.is_empty() => table
                 .iter()
-                .filter(|p| unsafe { (*p.address_space.get()).is_some() })
+                .filter(|p| (*p.address_space.get()).is_some())
                 .all(|p| p.all_threads_exited()),
             _ => false,
         }

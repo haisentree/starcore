@@ -18,6 +18,7 @@ pub const CHANNEL_CAP: usize = 16;
 #[derive(Clone)]
 pub struct Message {
     pub data: [usize; 4],
+    #[allow(dead_code)] // 句柄随行预留（T5 欠账）：授权传递启用日前恒为空 Vec
     pub handles: Vec<Handle>, // 句柄随行（预留：M4b 启用授权传递）
 }
 

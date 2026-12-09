@@ -9,8 +9,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
+#[allow(dead_code)] // rights 全集（T3 ADR）：DUPLICATE/TRANSFER/MAP 语义待句柄随行（M5c+）消费
 pub const RIGHT_DUPLICATE: u32 = 1 << 0;
+#[allow(dead_code)] // 同上
 pub const RIGHT_TRANSFER: u32 = 1 << 1;
+#[allow(dead_code)] // 同上：MAP 权对应 VMO 映射（caps.rs 预留注释）
 pub const RIGHT_MAP: u32 = 1 << 2;
 pub const RIGHT_READ: u32 = 1 << 3;
 pub const RIGHT_WRITE: u32 = 1 << 4;
@@ -21,6 +24,7 @@ pub type Handle = u64;
 /// crate 拆分日按 T1 ADR 换 trait object——见 caps::KernelObjectTrait 预留注释）
 #[derive(Clone)]
 pub enum KernelObject {
+    #[allow(dead_code)] // 预埋：T1 crate 拆分（trait object 化）/VMO（M5c）前休眠
     Thread(Arc<Thread>),
     Channel(Arc<Channel>),
     // Vmo(...) —— M5b：内存对象（MMIO 授权/DMA 缓冲的引用计数形态）
@@ -28,6 +32,7 @@ pub enum KernelObject {
 
 #[derive(Clone, Copy)]
 pub struct SlotEntry {
+    #[allow(dead_code)] // 调试/校验标签——GDB 观测用；crate 拆分后是 kind 分发源
     pub obj_kind_tag: u8, // 调试/校验用标签（1=Thread 2=Channel）
     pub rights: u32,
     pub generation: u16,
@@ -96,6 +101,7 @@ impl HandleTable {
     }
 
     /// 调试：句柄有效性（不带 rights 检查）
+    #[allow(dead_code)] // T3 伪造句柄验证的原读者（M4 demo task_a 已删）；句柄表取证/调试入口保留
     pub fn exists(&self, h: Handle) -> bool {
         let (idx, gen_val) = Self::unpack(h);
         self.slots()
@@ -105,6 +111,7 @@ impl HandleTable {
             .unwrap_or(false)
     }
 
+    #[allow(dead_code)] // 句柄表占用观测（调试/GDB 用）
     pub fn len(&self) -> usize {
         self.slots().iter().filter(|s| s.is_some()).count()
     }

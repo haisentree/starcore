@@ -12,6 +12,7 @@ use crate::mm::{PAGE_SIZE, PAGE_SIZE_BITS};
 /// 用户虚地址布局（arch 相关，将来归 arch/riscv64/）
 pub const USER_STACK_TOP: usize = 0x0100_0000;          // 16MB 处
 pub const USER_STACK_PAGES: usize = 16;
+#[allow(dead_code)] // 用户 AS 布局规格：trap 上下文页 = 跳板前一页（当前实际构造走 process.rs，读者待 VMO 篇接通）
 pub const TRAP_CONTEXT_VA: usize = TRAMPOLINE - PAGE_SIZE; // 用户态 trap 换栈目标
 pub const KERNEL_STACK_SIZE: usize = 32 * 1024;
 
@@ -55,11 +56,11 @@ impl MemorySet {
         let mut ms = Self { page_table: PageTable::new(), frames: Vec::new() };
         let pt = &mut ms.page_table;
 
-        map_id_range(pt, unsafe { stext as *const () as usize }, unsafe { etext as *const () as usize }, FLAG_R | FLAG_X);
-        map_id_range(pt, unsafe { srodata as *const () as usize }, unsafe { erodata as *const () as usize }, FLAG_R);
-        map_id_range(pt, unsafe { sdata as *const () as usize }, unsafe { edata as *const () as usize }, FLAG_R | FLAG_W);
-        map_id_range(pt, unsafe { sbss as *const () as usize }, unsafe { ebss as *const () as usize }, FLAG_R | FLAG_W);
-        map_id_range(pt, unsafe { ekernel as *const () as usize }, crate::config::MEMORY_END, FLAG_R | FLAG_W);
+        map_id_range(pt, stext as *const () as usize, etext as *const () as usize, FLAG_R | FLAG_X);
+        map_id_range(pt, srodata as *const () as usize, erodata as *const () as usize, FLAG_R);
+        map_id_range(pt, sdata as *const () as usize, edata as *const () as usize, FLAG_R | FLAG_W);
+        map_id_range(pt, sbss as *const () as usize, ebss as *const () as usize, FLAG_R | FLAG_W);
+        map_id_range(pt, ekernel as *const () as usize, crate::config::MEMORY_END, FLAG_R | FLAG_W);
         map_id_range(pt, UART_BASE, UART_BASE + PAGE_SIZE, FLAG_R | FLAG_W);
         // PLIC 寄存器页（M5b irq 桥）：优先级表/pending/使能区/hart0-S 态 context
         // ★context 区地址 = 0x20_0000 + 0x1000*ctx（旧式 0x20_1000+0x2000*ctx 落到

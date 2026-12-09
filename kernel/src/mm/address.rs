@@ -30,6 +30,7 @@ impl PhysAddr {
     pub fn page_floor(&self) -> PhysPageNum {
         PhysPageNum(self.0 / PAGE_SIZE)
     }
+    #[allow(dead_code)] // 对齐断言工具：virtio-blk（M5c）物理页对齐校验的前置
     pub fn aligned(&self) -> bool {
         self.0 % PAGE_SIZE == 0
     }

@@ -114,6 +114,7 @@ pub fn enable(src: usize) {
 }
 
 /// 读 pending 位（pending 区 0x1000 + (src/32)*4 的 bit src%32）
+#[allow(dead_code)] // 取证/观测入口：T9 bring-up 的 SEIP 断案读数（stval=0xc201000 纠正案）
 pub fn pending(src: usize) -> bool {
     let addr = PLIC_BASE + 0x1000 + (src / 32) * 4;
     unsafe { ((addr as *const u32).read_volatile() >> (src % 32)) & 1 == 1 }
@@ -155,6 +156,7 @@ pub fn enable_seie() {
 
 /// ★使能区扫描（bring-up 手段）：对 0x2000..0x22c0 每字写 bit10，读回找"粘住"的
 /// 字——裁决 QEMU 使能区真实 stride。粘住的字全部保留（非本上下文写入无害）。
+#[allow(dead_code)] // bring-up 取证手段（T9 ADR）：使能区 stride 裁决扫描，留作再障复盘工具
 pub fn debug_sweep_enable(src: usize) {
     let bit = 1u32 << (src % 32);
     let mut hit = false;

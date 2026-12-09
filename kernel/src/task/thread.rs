@@ -58,8 +58,11 @@ pub struct ThreadInner {
     // 当前调度轨只有 S1 时间片轮转（FIFO+RR），三者被忽略。
     // sys_thread_create ABI（entry, arg, policy, priority, budget, period）本工程
     // 无此 syscall——进程创建走 spawn ABI；签名定型记录于 T7/T8，落地随服务化需要。
+    #[allow(dead_code)] // T7 一期空槽位（见上注释）：S2 优先级/CBS 预算激活（M5c）时接通
     pub priority: u8,
+    #[allow(dead_code)] // 同上
     pub budget: usize,
+    #[allow(dead_code)] // 同上
     pub period: usize,
     pub quantum: usize,     // S1 抢占：连续运行 tick 计数（dispatch 清零、计满即切）
 }

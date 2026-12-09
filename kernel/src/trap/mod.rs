@@ -27,10 +27,14 @@ unsafe extern "C" {
     fn __restore_user();
 }
 
+#[allow(dead_code)] // TrapContext 布局规格（与 trap.S 的槽位硬编码互为镜像），Rust 侧暂无读者
 pub const CX_SSTATUS: usize = 32 * 8;
 pub const CX_SEPC: usize = 33 * 8;
+#[allow(dead_code)] // 同上：内核槽位 34~36 由 spawn 路径的 TrapContext::new 直接赋字段消费
 pub const CX_KERNEL_SATP: usize = 34 * 8;
+#[allow(dead_code)] // 同上：内核槽位 34~36 由 spawn 路径的 TrapContext::new 直接赋字段消费
 pub const CX_KERNEL_SP: usize = 35 * 8;
+#[allow(dead_code)] // 同上
 pub const CX_TRAP_HANDLER: usize = 36 * 8;
 pub const CX_SCAUSE: usize = 37 * 8;
 pub const CX_STVAL: usize = 38 * 8;
@@ -55,20 +59,14 @@ fn set_sscratch(v: usize) {
 
 /// 阶段 0（引导期，satp=0）：stvec 直指物理 __alltraps；sscratch=内核 handler（纪律）
 pub fn init_phys() {
-    set_stvec(unsafe { __alltraps as *const () as usize });
-    set_sscratch(unsafe { trap_handler_k as *const () as usize });
+    set_stvec(__alltraps as *const () as usize);
+    set_sscratch(trap_handler_k as *const () as usize);
 }
 
 /// 内核态入口（trap_handler_k Rust 入口首行调用——残留窗口归零防御）
 pub fn set_kernel_entry() {
-    set_stvec(unsafe { __alltraps_k as *const () as usize });
-    set_sscratch(unsafe { trap_handler_k as *const () as usize });
-}
-
-/// 跳板页的用户态 stvec：stext 物理页恒等 VA + __alltraps 页内偏移
-/// （恒等跳板方案：__alltraps 链接地址=用户 AS 映射的同 VA；__restore 尾段自行写入）
-fn trap_page_user_va() -> usize {
-    unsafe { __alltraps as *const () as usize }
+    set_stvec(__alltraps_k as *const () as usize);
+    set_sscratch(trap_handler_k as *const () as usize);
 }
 
 /// 页表激活后的标记性切换（内核态真实入口由 set_kernel_entry 定）
@@ -180,8 +178,9 @@ pub fn trap_return() -> ! {
 }
 
 /// spawn_user 用：内核 trap handler 链接地址（内核态 sscratch 纪律用）
+#[allow(dead_code)] // GDB 取证入口：sscratch 纪律核验断点用，Rust 侧无调用方
 pub fn trap_handler_k_addr() -> usize {
-    unsafe { trap_handler_k as *const () as usize }
+    trap_handler_k as *const () as usize
 }
 
 /// spawn_user 用：【用户态】trap_handler 链接地址（TrapContext 预存 36 槽）。
@@ -193,16 +192,11 @@ pub fn trap_handler_addr() -> usize {
 
 /// sys_spawn 用：__alltraps 链接地址（客户端 TrapContext 预存的跳板入口）
 pub fn trap_entry_addr() -> usize {
-    unsafe { __alltraps as *const () as usize }
-}
-
-/// spawn_user 用：trap_return 的链接地址（用户线程首次调度落点）
-pub fn trap_return_symbol() -> usize {
-    __restore as *const () as usize
+    __alltraps as *const () as usize
 }
 
 pub fn __alltraps_k_addr() -> usize {
-    unsafe { __alltraps_k as *const () as usize }
+    __alltraps_k as *const () as usize
 }
 
 /// spawn_user 用：__restore_user 的链接地址（s0/s1 参数协议，见 trap.S）

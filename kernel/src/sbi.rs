@@ -3,6 +3,7 @@
 /// （QEMU 不退出，timeout 兜底）——D1 ADR 复审条件触发，切换 SRST 标准扩展。
 /// legacy console_putchar(1) 实测有效，保留。
 
+#[allow(dead_code)] // M1 案底：legacy putchar 低 8 位截断的案发现场（勿删，见头注释）
 const LEGACY_CONSOLE_PUTCHAR: usize = 1;
 
 /// SBI SRST（system reset）标准扩展
@@ -29,6 +30,7 @@ fn sbi_call_2(ext: usize, fid: usize, arg0: usize, arg1: usize) {
 }
 
 /// 单参数 legacy ecall（console_putchar）
+#[allow(dead_code)] // 案底机械 + 备援通道：UART 直写失效时的 SBI 退路（头注释"实测有效，保留"）
 fn legacy_call(ext: usize, arg: usize) {
     unsafe {
         core::arch::asm!(
@@ -41,6 +43,7 @@ fn legacy_call(ext: usize, arg: usize) {
     }
 }
 
+#[allow(dead_code)] // 备援输出：与 uart 直写（uart.rs）并存，M1 实测有效
 pub fn console_putchar(c: usize) {
     legacy_call(LEGACY_CONSOLE_PUTCHAR, c);
 }
