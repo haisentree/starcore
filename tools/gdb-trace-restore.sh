@@ -2,10 +2,10 @@
 # M4b 跳板链路单步取证（交互式两终端）
 # 终端1: cd kernel && qemu-system-riscv64 -machine virt -serial stdio -display none \
 #          -bios ../bootloader/rustsbi-qemu.bin \
-#          -device loader,file=../target/riscv64gc-unknown-none-elf/release/kernel.bin,addr=0x80200000 -s
+#          -device loader,file=target/riscv64gc-unknown-none-elf/release/kernel.bin,addr=0x80200000 -s
 # 终端2: bash tools/gdb-trace-restore.sh
 gdb-multiarch -ex 'set arch riscv:rv64' \
-  -ex 'file target/riscv64gc-unknown-none-elf/release/kernel' \
+  -ex 'file kernel/target/riscv64gc-unknown-none-elf/release/kernel' \
   -ex 'target remote localhost:1234' \
   -ex 'break *0x8020007e' \
   -ex 'continue' \

@@ -1,3 +1,0 @@
-# 仓库级构建配置（kernel 与 userapp 都用 riscv64gc target）
-[build]
-target = "riscv64gc-unknown-none-elf"

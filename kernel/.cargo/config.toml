@@ -1,0 +1,4 @@
+# kernel 独立构建配置（cd kernel && cargo build 时生效）
+# linker 脚本注入由 build.rs 负责（绝对路径，cwd 无关）
+[build]
+target = "riscv64gc-unknown-none-elf"

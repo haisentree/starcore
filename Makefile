@@ -1,7 +1,7 @@
 # starcore 构建入口（照搬清单第 1 项：rCore 构建管线，starcore 命名）
 TARGET   := riscv64gc-unknown-none-elf
 MODE     := release
-KERNEL_ELF := target/$(TARGET)/$(MODE)/kernel
+KERNEL_ELF := kernel/target/$(TARGET)/$(MODE)/kernel
 KERNEL_BIN := $(KERNEL_ELF).bin
 BOOTLOADER := bootloader/rustsbi-qemu.bin
 ENTRY_PA := 0x80200000
@@ -34,4 +34,5 @@ disasm: $(KERNEL_BIN)
 	@rust-objdump -S $(KERNEL_ELF) | less
 
 clean:
-	@cargo clean
+	@cd kernel && cargo clean
+	@cd userapp && cargo clean

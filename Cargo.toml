@@ -1,7 +1,0 @@
-[workspace]
-resolver = "2"
-members = ["kernel"]
-
-[profile.release]
-panic = "abort"
-lto = true

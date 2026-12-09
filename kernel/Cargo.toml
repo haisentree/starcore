@@ -4,4 +4,9 @@ version = "0.1.0"
 edition = "2024"
 authors = ["haisentree"]
 
+# 独立包自持 profile（根 workspace 已拆除；riscv64gc no_std 无人格机制，panic 必须 abort）
+[profile.release]
+panic = "abort"
+lto = true
+
 [dependencies]
