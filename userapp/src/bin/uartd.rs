@@ -25,6 +25,8 @@ const SHELL_PID: usize = 2; // 读订阅者（闭环形态：内核只生 uartd+
 
 const LINE_CAP: usize = 96;
 const HELD_CAP: usize = 4;
+const LSR_OFFSET: usize = 5; // Line Status Register（寄存器映射见 UART_BASE 注释）
+const LSR_THR_EMPTY: u8 = 1 << 5; // THR 空——可写下一字节
 const LSR_RX_READY: u8 = 1 << 0;
 
 // —— 行组装状态（本进程私有，进程即状态——退出即清零）——
@@ -39,7 +41,7 @@ static mut HELD_CNT: usize = 0;
 
 fn putb(b: u8) {
     unsafe {
-        while ((*((UART_BASE + 5) as *const u8)) & 0x20) == 0 {
+        while ((*((UART_BASE + LSR_OFFSET) as *const u8)) & LSR_THR_EMPTY) == 0 {
             core::hint::spin_loop();
         }
         (UART_BASE as *mut u8).write_volatile(b);
@@ -47,7 +49,7 @@ fn putb(b: u8) {
 }
 
 fn rx_ready() -> bool {
-    unsafe { (*((UART_BASE + 5) as *const u8)) & LSR_RX_READY != 0 }
+    unsafe { (*((UART_BASE + LSR_OFFSET) as *const u8)) & LSR_RX_READY != 0 }
 }
 
 fn rx_byte() -> u8 {
