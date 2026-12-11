@@ -6,8 +6,8 @@
 #![no_main]
 
 use userapp::{
-    chan_recv, chan_send, exit, spawn_app, uart_puts, HCHAN, HACK, OP_ACK, OP_CHILD_EXIT,
-    OP_DIE, OP_RXLINE, SHARED_COMM_VA,
+    chan_recv, chan_send, exit, pump_pending, spawn_app, uart_puts, HCHAN, HACK, OP_ACK,
+    OP_CHILD_EXIT, OP_DIE, OP_RXLINE, RX_SLOT_OFF, SHARED_COMM_VA,
 };
 
 const APPS: [&str; 4] = ["hello", "badptr", "wildpage", "deadloop"];
@@ -68,7 +68,9 @@ pub extern "C" fn _start() -> ! {
     let mut msg = [0u64; 3];
     let mut line = [0u8; 128];
     loop {
-        if chan_recv(HACK, msg.as_mut_ptr()) != 0 {
+        // 优先消费 uart_puts 等待期保全的 stash（RX 死亡案修复），空则阻塞 recv
+        let got = pump_pending(msg.as_mut_ptr());
+        if !got && chan_recv(HACK, msg.as_mut_ptr()) != 0 {
             uart_puts("[shell] channel dead — exiting\n");
             exit(-1);
         }
@@ -78,7 +80,7 @@ pub extern "C" fn _start() -> ! {
                 let seq = msg[1] as usize;
                 let len = (msg[2] as usize).min(128);
                 unsafe {
-                    let src = SHARED_COMM_VA as *const u8;
+                    let src = (SHARED_COMM_VA + RX_SLOT_OFF) as *const u8;
                     for i in 0..len {
                         line[i] = src.add(i).read_volatile();
                     }

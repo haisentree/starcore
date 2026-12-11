@@ -69,6 +69,11 @@ pub const OP_RXLINE: usize = 5;
 pub const OP_CHILD_EXIT: usize = 6;
 /// 客户端通信页 VA（内核 spawn 注入映射；数据在用户页里，内核只投递）
 pub const SHARED_COMM_VA: usize = 0x0200_0000;
+/// 通信页区域切分（RX 死亡案第二层修复）：单页双向复用曾让 client 输出踩掉
+/// uartd 投递的 RX 行（flood 实测 unk:[shell>]——槽里是自己的提示符）。前 2KB
+/// TX 区（client→uartd 输出），后 2KB RX 区（uartd→client 行投递），静态分区。
+pub const RX_SLOT_OFF: usize = 2048;
+pub const TX_REGION_MAX: usize = 2048; // client 输出上限（越界会踩 RX 区）
 pub const COMM_LEN_MAX: usize = 4096; // 12bit——m2 = (seq<<16)|len 的打包上限
 
 pub fn getpid() -> isize {
@@ -93,6 +98,43 @@ pub fn chan_recv(h: usize, buf: *mut u64) -> isize {
     syscall(102, h, buf as usize, 0)
 }
 
+// —— 非 ACK 消息保全 stash（RX 死亡案修复）——
+// ★uart_puts 的回执等待循环曾直接丢弃一切非本 seq 的 ACK——而 shell 的 ack 通道
+//   是三合一信箱（打印回执 + uartd 的 OP_RXLINE + 内核的 OP_CHILD_EXIT 同队列）。
+//   消息交错时 RXLINE 被 uart_puts 静默吞掉：无 ACK 回 uartd（ACK_WAIT 永久挂起）、
+//   命令蒸发（flood 实测 3/3 复现：badptr 行被吞，0 spawn）。普通应用不受影响
+//   （它们的 ack 通道只有自己的 ACK），故 stash 对它们恒为空、行为不变。
+const STASH_CAP: usize = 32;
+static mut STASH: [[u64; 3]; STASH_CAP] = [[0; 3]; STASH_CAP];
+static mut STASH_N: usize = 0;
+
+fn stash_push(ack: &[u64; 3]) {
+    unsafe {
+        if STASH_N < STASH_CAP {
+            STASH[STASH_N] = *ack;
+            STASH_N += 1;
+        } // 满：理论不可达（单进程串行），溢出视为丢消息并留观察
+    }
+}
+
+/// shell 主循环优先消费 stash（FIFO）：有则取出一条到 buf 返回 true
+pub fn pump_pending(buf: *mut u64) -> bool {
+    unsafe {
+        if STASH_N == 0 {
+            return false;
+        }
+        let head = STASH[0];
+        for i in 1..STASH_N {
+            STASH[i - 1] = STASH[i];
+        }
+        STASH_N -= 1;
+        (*buf) = head[0];
+        (*buf.add(1)) = head[1];
+        (*buf.add(2)) = head[2];
+        true
+    }
+}
+
 /// IPC 输出（回执协议）：串拷共享页 → REQ(OP_WRITE, pid, (seq<<16)|len) →
 /// 阻塞等本客户端 ACK 通道回同 seq → 返回。ACK 到达前不覆写页——
 /// 首跑无回执版实锤"单缓冲竞态：badptr 首行被次行覆写、uartd 读到重复内容"。
@@ -111,7 +153,8 @@ pub fn uart_puts(s: &str) -> isize {
         let seq = SEQ;
         let packed = (seq << 16) | bytes.len();
         chan_send(HCHAN, OP_WRITE, getpid() as usize, packed);
-        // 等回执（阻塞 recv——per-client ACK 通道无污染；seq 校验是 badge-lite）
+        // 等回执：非本 seq 的消息【存 stash 不丢】（shell 三合一信箱场景：
+        // RXLINE/CHILD_EXIT 由主循环经 pump_pending 消费——RX 死亡案修复）
         let mut ack = [0u64; 3];
         loop {
             if chan_recv(HACK, ack.as_mut_ptr()) != 0 {
@@ -120,6 +163,7 @@ pub fn uart_puts(s: &str) -> isize {
             if ack[0] == OP_ACK as u64 && ack[1] as usize == seq {
                 return 0;
             }
+            stash_push(&ack);
         }
     }
 }

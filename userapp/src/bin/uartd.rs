@@ -25,6 +25,8 @@ const SHELL_PID: usize = 2; // 读订阅者（闭环形态：内核只生 uartd+
 
 const LINE_CAP: usize = 96;
 const HELD_CAP: usize = 4;
+/// RX 区偏移（通信页区域切分：后 2KB 专用于 uartd→client 行投递，防 client 输出踩行）
+const SHELL_RX_OFF: usize = 2048;
 const LSR_OFFSET: usize = 5; // Line Status Register（寄存器映射见 UART_BASE 注释）
 const LSR_THR_EMPTY: u8 = 1 << 5; // THR 空——可写下一字节
 const LSR_RX_READY: u8 = 1 << 0;
@@ -67,7 +69,7 @@ fn puts_direct(s: &str) {
 fn deliver_line() {
     unsafe {
         RX_SEQ += 1;
-        let slot = (UARTD_COMM_BASE + SHELL_PID * 4096) as *mut u8;
+        let slot = (UARTD_COMM_BASE + SHELL_PID * 4096 + SHELL_RX_OFF) as *mut u8;
         for i in 0..LINE_LEN {
             slot.add(i).write_volatile(LINE[i]);
         }
@@ -157,7 +159,8 @@ pub extern "C" fn _start() -> ! {
         let len = packed & 0xFFFF;
         match op {
             OP_WRITE => {
-                if len > 4096 {
+                if len > 2048 {
+                    // TX 区上限（client 越界会踩本页后 2KB 的 RX 区——区域切分纪律）
                     puts_direct("[uartd] reject oversized request\n");
                 } else {
                     let src = (UARTD_COMM_BASE + pid * 4096) as *const u8;

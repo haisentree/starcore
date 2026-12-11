@@ -48,7 +48,15 @@ pub fn subscribe(src: usize, chan: Arc<Channel>) {
 }
 
 /// irq 桥主入口（双 trap_handler 的 EXTERNAL 分支调用）：
-/// claim → ★永远 complete（in-service 钉死教训）→ 投递；满则挂 pending + 唤醒桥线程。
+/// claim → ★永远 complete（in-service 钉死教训）→ 投递；满则【屏蔽源】+ 挂 pending
+/// + 唤醒桥线程。
+/// ★RX 死亡案修复（2026-12-11 实测：16 字节突发灌满信箱 → complete 后线仍高 →
+///   SEIP 立即重断言 → trap 风暴钉死 CPU → Ready 的订阅者与桥线程双双饿死 →
+///   永久活锁，43 万次 forward 0 消费）。旧纪律"线电平重试直到订阅者腾位"的
+///   收敛假设（S1 抢占保证拿到 CPU）在 trap 内重试风暴下不成立——风暴只还
+///   CPU 每周期一条指令，订阅者永远排不上。解法 = Linux threaded-IRQ 同款：
+///   硬中断投递失败即【屏蔽 PLIC 源】掐断风暴，桥线程投递成功后重新使能；
+///   电平语义下 pending 位照常锁存，屏蔽期不丢事件。
 pub fn forward() {
     let src = claim();
     if src == 0 {
@@ -58,8 +66,7 @@ pub fn forward() {
     if deliver(src as usize) {
         return;
     }
-    // 信箱满：不在中断上下文重试（trap 风暴会饿死消费者——M5b 实测 36 万 claim
-    // 0 次 dispatch），挂 pending + 唤醒桥线程（可被 S1 正常调度）延后重投
+    mask(src as usize); // ★掐断风暴：屏蔽期线电平不产生 SEIP，CPU 交还调度器
     unsafe {
         *addr_of_mut!(PENDING_SRC) = src as usize;
     }
@@ -83,8 +90,18 @@ fn deliver(src: usize) -> bool {
     }
 }
 
+/// 清除源使能位（掐断风暴用；电平语义下 pending 位不受影响，重使能即补收）
+pub fn mask(src: usize) {
+    let addr = PLIC_BASE + 0x2000 + 0x80 * PLIC_S_CTX + (src / 32) * 4;
+    unsafe {
+        let p = addr as *mut u32;
+        p.write_volatile(p.read_volatile() & !(1u32 << (src % 32)));
+    }
+}
+
 /// 内核桥线程（线程化中断处理——Linux threaded irq 的微内核版）：
-/// 平时 Blocked；被 forward 唤醒后重投 pending 源，投完再睡。
+/// 平时 Blocked；被 forward 唤醒后重投 pending 源，★投递成功后重新使能源
+/// （forward 失败路径已屏蔽——解禁后若线仍高，新 IRQ 照常进来，收敛如常）。
 pub fn bridge_thread() -> ! {
     loop {
         let src = unsafe {
@@ -93,8 +110,12 @@ pub fn bridge_thread() -> ! {
             *p = 0;
             v
         };
-        if src != 0 && !deliver(src) {
-            unsafe { *addr_of_mut!(PENDING_SRC) = src; } // 仍满——留待下次唤醒
+        if src != 0 {
+            if deliver(src) {
+                enable(src); // 投递成功 → 解禁源（屏蔽期 pending 已锁存，不丢事件）
+            } else {
+                unsafe { *addr_of_mut!(PENDING_SRC) = src; } // 仍满——留待下次唤醒
+            }
         }
         crate::task::scheduler::block_current();
     }
