@@ -14,7 +14,7 @@
 | --- | --- |
 | 语言/架构 | Rust（no_std 内核）+ RISC-V RV64（QEMU virt 机型起步，单核） |
 | 当前进度 | **M5b-2 最小系统闭环** ✅：shell + sys_spawn + uartd 行服务 + 最小收尸 + PLIC 中断桥；内核只剩调度/IPC/mm/trap/irq 桥五个原语面，应用全部用户态按需创建（详见 §四 路线图） |
-| 方法论 | 每个里程碑带实测锚点（GDB/QEMU -d/对照实验），设计决策写成 ADR 放 `docs/decisions/`（详见 §八 工作流） |
+| 方法论 | 每个里程碑带实测锚点（GDB/QEMU -d/对照实验），设计决策写成 ADR，追加到 `docs/decisions.md`（详见 §八 工作流） |
 | 工具链 | rustc 1.100.1（`rust-toolchain.toml` 钉定）、QEMU 8.2.2、RustSBI 固件引导、gdb-multiarch 调试（实测版本见 §七） |
 
 ### 2. 目录介绍
@@ -55,10 +55,9 @@ starcore/
 │   └── gdb-trace-restore.sh  # GDB 单步取证脚本（断在 __restore_user 跳板链路）
 │
 └── docs/                  # 设计笔记与 ADR 决策记录
-    ├── decisions/         #   D1（SBI 路线）+ T1~T10（原语定型决策）
-    ├── positioning.md     #   项目定位/差异化轴
-    ├── arch-layering.md   #   架构分层
-    └── borrowing.md       #   借用与所有权在内核中的实践
+    ├── design.md          #   定位（D0）+ 架构分层纪律 + 借鉴清单
+    ├── decisions.md       #   决策记录：D1 + T1~T10 + 欠账清单
+    └── lessons.md         #   踩坑记录：trap / 内存 / 调试 / 中断 / 并发 / 协议
 ```
 
 ### 3. 运行
@@ -135,7 +134,7 @@ pkill -9 -f "[q]emu-system-riscv64"   # QEMU 卡死时强制收尾
 
 | 项目 | 学什么 | 差异点 |
 | --- | --- | --- |
-| [Redox](https://gitlab.redox-os.org/redox-os/redox) | **首要对照**：最成熟的 Rust 微内核——scheme 抽象、驱动用户态化、URL 资源命名 | Redox 面向通用 OS（x86 主战场、功能广度）；starcore 的差异化轴见 `docs/positioning.md`（D0：教学线主轴 + RISC-V-native + 类型系统能力探索） |
+| [Redox](https://gitlab.redox-os.org/redox-os/redox) | **首要对照**：最成熟的 Rust 微内核——scheme 抽象、驱动用户态化、URL 资源命名 | Redox 面向通用 OS（x86 主战场、功能广度）；starcore 的差异化轴见 `docs/design.md`（D0：教学线主轴 + RISC-V-native + 类型系统能力探索） |
 | seL4 | 内核最小集合的标尺：capability 权限模型、同步 IPC | seL4 有形式化验证；starcore 取其架构不取其严格性 |
 | MINIX3 | 容错思想：驱动崩溃自动重启 | |
 | rCore-Tutorial-v3 | 宏内核教学基线（九篇精读的经验来源）——**很多东西先抄它再拆它** | rCore 是宏内核：所有服务在内核态，starcore 要拆出去 |
@@ -151,9 +150,9 @@ pkill -9 -f "[q]emu-system-riscv64"   # QEMU 卡死时强制收尾
 | **M4** | ★**微内核分水岭**：任务（线程）+ IPC（同步消息传递）+ 基本内存管理三原语定型 | ch5/ch8（TCB/调度/睡眠唤醒） | ✅ 2026-12-04（提交 7bc8829：caps/ipc/task 三原语落地 + T2~T6 五份 ADR；rendezvous 三轮/伪造句柄失效/配额 DoS closed 全绿——notebook M4 篇） |
 | **M4b** | 用户态进程：独立页表（new_user/spawn_user 四步）+ 双跳板 trap.S + syscall 边界（欠账⑤原生防御）+ userapp 三应用 | ch2+ch4 合体（加载器/地址空间/跳板） | ✅ 2026-12-05（hello 输出→exit 0；badptr 恶意指针→-1 内核无恙；wildpage U 位攻击→user fault 被杀内核存活；全退→idle 干净关机 EXIT=0；时钟中断回归实测 105 次 s_timer 走 __alltraps_k。无声卡死破案四 bug——stvec WARL 拒写/槽 36 接线错/帧双重所有权/用户栈幻影映射，全文见 notebook M4b 下篇） |
 | **M5a** | **驱动出核前半**：S1 抢占（T7 二期：tick_preempt 20ms 时间片，死循环不饿死邻居）+ UART 服务化（spawn 能力注入第③步首次点亮：UART 页无主映射 U\|RW / 共享通信页 / req+ACK 双 channel 回执协议）+ T6 配额强制（spawn 期批量 charge，拒绝演示）+ 杀服务实验 | ch2+ch9 前半（时间片/写路径忙等） | ✅ 2026-12-05（uartd U 态直写 MMIO banner；hello 经 IPC 输出零拷贝；deadloop 2s 生还 110 次 dispatch 抢占风暴；badptr 攻击 -1/wildpage fault-killed 回归不变；杀服务场景 B：EXIT=124 内核 24 次 timer 心跳——T8 ADR 四 bug 实锤：U 态 rdtime 非法/CURRENT 竞态/借用跨打印/单缓冲竞态→回执协议） |
-| **M5b-1** | irq 桥原语（T9 ADR）：PLIC 初始化 + 查表发消息（try_send 非阻塞）+ uartd 读路径中断化 | ch9 前半（串口中断） | ✅ 2026-12-05（stdin 注入经 RX 中断回显实测；地址学三课锚点见 T9） |
+| **M5b-1** | irq 桥原语（T9 ADR）：PLIC 初始化 + 查表发消息（try_send 非阻塞）+ uartd 读路径中断化 | ch9 前半（串口中断） | ✅ 2026-12-05（stdin 注入经 RX 中断回显实测；PLIC 地址三课见 `docs/lessons.md`） |
 | **M5b-2** | ★**最小系统闭环**（T10 ADR）：sys_spawn（spawn 编排收拢为 spawn_client 单路径）+ uartd 行服务（行组装+ACK 门控）+ 最小收尸（OP_CHILD_EXIT 直达）+ shell 进程 + irq 桥线程化（trap 风暴翻案）+ 内核宿主 pid=0 | ch7 前半（shell 自举感） | ✅ 2026-12-05（六命令剧本全过 EXIT=0：hello/badptr/wildpage/deadloop 按需 spawn+收尸、foo unknown、exit 关灯；杀服务场景 B EXIT=124 语义保持。内核只剩调度/IPC/mm/trap/irq 桥五原语面，应用全部用户态按需创建） |
-| **M5c** | 驱动出核收尾：virtio-blk 块驱动 + 复活协议（reincarnation/超时 + 桥摘表）+ S2 优先级+PI（T7 三期）+ services/ 独立 crate（T1）+ VMO/句柄随行 | ch9 后半（中断驱动 IO） | ⬜（债单见 T8/T10 后果节） |
+| **M5c** | 驱动出核收尾：virtio-blk 块驱动 + 复活协议（reincarnation/超时 + 桥摘表）+ S2 优先级+PI（T7 三期）+ services/ 独立 crate（T1）+ VMO/句柄随行 | ch9 后半（中断驱动 IO） | ⬜（欠账清单见 `docs/decisions.md` 末节） |
 | **M6** | 文件系统作为用户态服务（easy-fs 的教训：无锁并发债不再犯） | ch6（五层结构） | ⬜ |
 | **M7** | POSIX 兼容层 / 跑起真实程序（argv/重定向/动态程序） | ch7（argv/重定向） | ◐ shell 自举感已由 M5b-2 提前兑现（烤内核应用表）；argv/重定向待块设备+FS |
 
@@ -163,7 +162,7 @@ pkill -9 -f "[q]emu-system-riscv64"   # QEMU 卡死时强制收尾
 
 | # | 决策 | 选项 | 倾向 |
 | --- | --- | --- | --- |
-| D0 | **项目定位/差异化轴** | 见 `docs/positioning.md`：学习→教学线(E)+RISC-V-native(A)+类型能力(C)/async IPC(D)组合 vs 纯学习 | 主轴 E + 副轴 A，M1 前拍板 |
+| D0 | **项目定位/差异化轴** | 见 `docs/design.md`：学习→教学线(E)+RISC-V-native(A)+类型能力(C)/async IPC(D)组合 vs 纯学习 | 主轴 E + 副轴 A，M1 前拍板 |
 | --- | --- | --- | --- |
 | D1 | M1 起点形态 | a. RustSBI 引导（内核 S 态 0x80200000，ecall 拿固件服务）/ b. 裸机 `-bios none` 全自主（自定 M/S 边界） | a 起步快衔接经验；b 更彻底——**可 a 起步、把"自研 SBI"列为 M5+ 里程碑** |
 | D2 | IPC 形态 | 同步 rendezvous（seL4 式，端点即对象）/ 异步端口（Mach 式） | 同步优先（简单、可推理） |
@@ -199,4 +198,4 @@ starcore/
 
 ## 八、里程碑工作流（沿用 os-study 九章验证过的流水线）
 
-每里程碑四步：**基线设计 → 实现与首跑 → 解剖实测（带锚点）→ 笔记回档**。设计笔记放 `docs/`，验证性实验的对照代码进本仓库独立分支（`starcore-exp/<主题>`），学习笔记仍归 notebook 仓库。
+每里程碑四步：**基线设计 → 实现与首跑 → 解剖实测（带锚点）→ 笔记回档**。设计笔记放 `docs/`（决策追加到 `docs/decisions.md`，踩坑追加到 `docs/lessons.md`），验证性实验的对照代码进本仓库独立分支（`starcore-exp/<主题>`），学习笔记仍归 notebook 仓库。
